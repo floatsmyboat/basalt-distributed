@@ -157,6 +157,7 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
             return;
         }
     }
+    if (!ck(prepare_expert_sum(), "expert sum kernel", err)) return;
     // The routed experts' device buffers, one block of tokens' worth: the rows the card's own experts write, the q8_1
     // activations they read, the grouped kernels' scratch, and the two plans (the experts the tier homes, then the ones
     // its link is still copying in). A block is the tier's window, not the prompt chunk's, so these do not grow with
