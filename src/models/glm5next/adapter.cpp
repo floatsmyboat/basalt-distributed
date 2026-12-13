@@ -39,6 +39,7 @@ public:
     explicit Adapter(const char* name) : name_(name) {}
 
     const char* arch() const override { return name_; }
+    const char* flag_arch() const override { return kArch; }
 
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
 

@@ -565,6 +565,8 @@ public:
     virtual ~ModelAdapter() = default;
     /// Architecture name: the pack `meta.arch` and the GGUF `general.architecture`.
     virtual const char* arch() const = 0;
+    /// The flag table's model id when the file architecture names a registry alias.
+    virtual const char* flag_arch() const { return arch(); }
     /// Refuses a file that is not this model; empty string when it is.
     virtual std::string validate(const GgufFile& meta) const = 0;
     /// Geometry from the file's metadata.

@@ -1,5 +1,6 @@
 // src/model/flag_table.cpp - finds a flag's row and reads its value as the row says.
 #include "basalt/model/flag_table.hpp"
+#include "basalt/model/adapter.hpp"
 
 #include "basalt/log.hpp"
 
@@ -52,6 +53,10 @@ constexpr Name kShort[] = {
 /// The bit of a model in a row's masks: its place in BASALT_KNOWN_MODELS, the comma list of every model Basalt ships
 /// (cmake/models.cmake; the rows are written for that order, which cmake/flag_table.cmake checks). 0 for another name.
 uint32_t model_bit(const char* arch, size_t n) {
+    if (const ModelAdapter* adapter = find_adapter(std::string(arch, n))) {
+        arch = adapter->flag_arch();
+        n = std::strlen(arch);
+    }
     uint32_t bit = 1;
     for (const char* p = BASALT_KNOWN_MODELS; *p != '\0'; bit <<= 1) {
         const char* end = std::strchr(p, ',');

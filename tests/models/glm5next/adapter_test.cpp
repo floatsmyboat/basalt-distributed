@@ -13,6 +13,7 @@
 // `ModelFile::register_gguf_view` then serves them to `GgufFile(path)`; checking a real pack's is a §5.6 step.
 #include "models/glm5next/adapter.hpp"
 #include "models/glm5next/meta.hpp"
+#include "basalt/model/flag_table.hpp"
 
 #include "basalt/program/glm_forms.hpp"
 #include "basalt/program/grammar/guard.hpp"
@@ -95,6 +96,15 @@ int main() {
           "and registers itself under the GGUF's own architecture name");
     model::register_adapter(std::move(a));
     const model::ModelAdapter& ad = *model::find_adapter(glm5next::kArch);
+
+    const model::ModelAdapter& source = *model::find_adapter(glm5next::kGgufArch);
+    check(std::strcmp(source.flag_arch(), glm5next::kArch) == 0,
+          "the GGUF architecture uses the model's flag table");
+    const model::FlagRow* spec = model::find_flag("--spec", glm5next::kArch);
+    check(spec != nullptr && model::find_flag("--spec", glm5next::kGgufArch) == spec,
+          "a converted GGUF accepts the same speculation flag as a native pack");
+    check(model::find_flag("--max-running", glm5next::kGgufArch) == nullptr,
+          "the GGUF architecture still refuses unsupported slot flags");
 
     // What the start reads: the split function, the tokens, and the cards the model asks for.
     check(ad.pretokenizer().split == &program::tokenizer::pretok_glm4, "the pre-tokenizer is the glm4 split");
