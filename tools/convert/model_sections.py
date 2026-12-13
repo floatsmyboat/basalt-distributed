@@ -69,6 +69,8 @@ ALIGN = 64                      # between the tensors of `dense`
 EXPERT_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.(weight|scale|input_scale)$")
 EXPERT_ANY_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.")
 STANDARD_META_PREFIXES = frozenset({"general", "tokenizer", "split", "quantize", "imatrix"})
+# Opaque provenance strings do not change how the tensor bytes are interpreted.
+PROVENANCE_META_KEYS = frozenset({"maya.recipe"})
 KIND = {"BF16": "4", "F16": "5", "F32": "2"}
 QWEN = for_architecture("qwen4exp")
 
@@ -130,7 +132,9 @@ class SourceModel:
         resolved_arch = for_architecture(arch_name).name
         allowed_prefixes = STANDARD_META_PREFIXES | {resolved_arch} | ({arch_name} if isinstance(arch_name, str) and arch_name else set())
         for p, g in zip(self.paths, self.files):
-            unknown_keys = sorted(k for k in g.metadata if k.split(".", 1)[0] not in allowed_prefixes)
+            unknown_keys = sorted(k for k, v in g.metadata.items()
+                                  if k.split(".", 1)[0] not in allowed_prefixes
+                                  and not (k in PROVENANCE_META_KEYS and isinstance(v, str)))
             if unknown_keys:
                 shown = ", ".join(unknown_keys[:4]) + (f", and {len(unknown_keys) - 4} more" if len(unknown_keys) > 4 else "")
                 raise ConvertError(f"{p.name}: unsupported GGUF metadata ({shown})")

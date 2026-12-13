@@ -287,6 +287,25 @@ class ConvertTest(unittest.TestCase):
         self.writer.add("macaq.hadamard_block", 64, "u32")
         self.assert_unsupported_refused(self.writer.write(self.t / "macaq-00001-of-00001.gguf"), "unsupported GGUF metadata")
 
+    def test_quantization_recipe_is_preserved(self):
+        recipe = '{"name":"mixed quantization","rules":[{"match":"ffn_down_exps","type":"IQ3_XXS"}]}  '
+        self.writer.add("maya.recipe", recipe)
+        self.writer.write(self.gguf)
+        convert.convert(self.args())
+        meta = json.loads(self.model().read("meta"))
+        self.assertEqual(meta["gguf_kv"]["maya.recipe"], recipe)
+
+    def test_recipe_does_not_allow_unknown_quantization_metadata(self):
+        self.writer.add("maya.recipe", '{"name":"mixed quantization"}')
+        self.writer.add("maya.hadamard_block", 64, "u32")
+        path = self.writer.write(self.gguf)
+        self.assert_unsupported_refused(path, "maya.hadamard_block")
+
+    def test_non_string_quantization_recipe_is_refused(self):
+        self.writer.add("maya.recipe", [1, 2], "array:u32")
+        path = self.writer.write(self.gguf)
+        self.assert_unsupported_refused(path, "maya.recipe")
+
     def test_unsupported_expert_tensor_is_refused(self):
         self.writer.add_f32("blk.0.ffn_gate_exps.pre_scale", np.ones((N_EXPERT, 8), dtype=np.float32))
         self.assert_unsupported_refused(self.writer.write(self.t / "macaq-00001-of-00001.gguf"), "unsupported expert tensor")
