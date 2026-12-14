@@ -162,7 +162,7 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
     // activations they read, the grouped kernels' scratch, and the two plans (the experts the tier homes, then the ones
     // its link is still copying in). A block is the tier's window, not the prompt chunk's, so these do not grow with
     // the window: they are not part of what grow() allocates and prefillp::window_units bounds.
-    if (model_.tier()) {
+    if (model_.tier() || model_.cluster()) {
         if (!ck(cudaMalloc(&x_q8_, kernels::native_q8_1_bytes(E, kExpertRows)), "expert activations", err) ||
             !ck(cudaMalloc(&ex_scr_, kernels::native_expert_scratch_bytes(kMaxSumRows, geo_.n_ff_exp)),
                 "expert scratch", err) ||
@@ -181,7 +181,7 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
             return;
         // A prompt chunk's experts batched per expert, when the MMQ products cover every layer's formats; otherwise a
         // chunk runs through the blocks a decode window does.
-        if (prompt_moe_usable(model_.pack())) {
+        if (!model_.cluster() && prompt_moe_usable(model_.pack())) {
             prompt_ = new PromptMoe(model_, session_.stream());
             if (!prompt_->init(err)) return;
             held_bytes_ += prompt_moe_fixed_bytes(model_.pack());

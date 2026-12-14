@@ -79,5 +79,5 @@ the host reserve even when all experts are on GPUs. The coordinator checks total
 Close unloads before its acknowledgement; any failed load, send or session also unloads. Disconnect or
 pipelined input during loading cancels cooperatively between bounded read/copy chunks and drains all threads
 and CUDA streams before releasing storage. A blocked filesystem read must return before cancellation completes.
-The [bounded expert computation](expert-worker-compute.md) extension uses admitted weights. Coordinator
-integration and actual inference readiness remain subsequent steps.
+The [bounded expert computation](expert-worker-compute.md) extension uses admitted weights; the
+[coordinator](expert-coordinator.md) connects them to model inference after its own admission.

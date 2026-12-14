@@ -67,7 +67,7 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
     // The drafter's block has a tier of its own because its experts are a section of their own, in formats of their
     // own: that tier covers one layer, so it knows its block as layer 0.
     const int tlayer = layer == mtp_layer() ? 0 : layer;
-    if (!tier || (layer != mtp_layer() && !model_.has_experts(layer))) {
+    if ((!tier && !model_.cluster()) || (layer != mtp_layer() && !model_.has_experts(layer))) {
         err = "glm5next forward: layer " + std::to_string(layer) +
               " routes to experts and the model opened no expert tier for them";
         return false;
@@ -88,6 +88,7 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
     // that is its model's gate.
     ra.gate = kernels::RouterGate::Sigmoid;
     kernels::router(normed, gate, bias, T, ra, s->rlogits, s->rids, s->rweights, session_.stream());
+    if(model_.cluster()) return cluster_mlp(layer,normed,T,clamp_shexp,err);
     // A prompt chunk: the experts batched per expert on the cards (prompt_moe.hpp), the ids read on the host on a
     // non-blocking stream while the shared expert runs on the main stream; the weights stay on the card for the sum.
     if (prompt_ && T > kExpertRows && layer != mtp_layer()) {

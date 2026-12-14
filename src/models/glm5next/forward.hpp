@@ -95,6 +95,7 @@ public:
     /// prefill plan's bound is checked against these by the forward test, which is what keeps the two honest.
     uint64_t scratch_units() const { return scratch_units_; }
     int window_cap() const { return cap_; }
+    bool reserve_window(int tokens,std::string& err) { return tokens<=cap_ || grow(tokens,err); }
     /// The prompt path, null when this build or pack has none.
     PromptMoe* prompt_moe() const { return prompt_; }
     /// Frees a window wider than a decode window's, once the stream has finished with it; the next run sizes its own.
@@ -102,6 +103,7 @@ public:
 
 private:
     struct Scratch;
+    bool cluster_mlp(int layer,const float* normed,int tokens,float clamp_shared,std::string& err);
 
     bool grow(int max_tokens, std::string& err);
     void free_scratch();

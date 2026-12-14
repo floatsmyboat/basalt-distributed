@@ -25,7 +25,7 @@ void usage() {
                  "    metadata-only diagnostic: writes main-expert ownership and per-host capacity as JSON; no inference\n"
                  "basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID\n"
                  "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID\n"
-                 "    checks a single worker bootstrap/control connection; expert loading and inference are unavailable\n"
+                 "    checks worker control; --load admits weights, --execute also checks native expert rows\n"
                  "basalt config check FILE [--json] [--python PY]\n"
                  "    reads a --config file as the server does, without starting it, and names every setting the server\n"
                  "    would refuse (an unknown key, a value that is not valid, an engine flag the binary lacks).  The exit\n"

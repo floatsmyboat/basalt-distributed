@@ -50,18 +50,18 @@ struct ExpertLocation {
     bool operator<(const ExpertLocation& other) const;
     bool operator==(const ExpertLocation& other) const;
 };
-struct ExpertHome {
+struct ExpertAssignment {
     ExpertKey key;
     ExpertLocation location;
-    bool operator==(const ExpertHome& other) const;
+    bool operator==(const ExpertAssignment& other) const;
 };
 struct ExpertMemoryUse {
     ExpertLocation location;
     uint64_t bytes = 0, copies = 0;
 };
 struct ExpertPlacement {
-    std::vector<ExpertHome> owners;     ///< Exactly one authoritative home for each catalog entry.
-    std::vector<ExpertHome> replicas;   ///< Each extra physical copy consumes space, including on the owner's host.
+    std::vector<ExpertAssignment> owners;     ///< Exactly one authoritative home for each catalog entry.
+    std::vector<ExpertAssignment> replicas;   ///< Each extra physical copy consumes space, including on the owner's host.
     std::vector<ExpertMemoryUse> usage; ///< Weight allocations only; reserves stay in the input budgets.
 };
 

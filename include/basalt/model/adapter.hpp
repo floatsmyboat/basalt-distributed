@@ -95,6 +95,7 @@ struct Result {
 
 struct LoadRequest {
     std::vector<std::string> paths;   ///< pack or GGUF shards
+    std::string expert_cluster;       ///< Fixed-ownership worker endpoints and resource snapshot.
     std::string diag_dump;            ///< diagnostic: directory for per-layer tensor dumps (empty = off)
     int diag_tier_ram = -1;           ///< diagnostic: fixed RAM-tier experts per layer (-1 = sized from free memory)
     int diag_tier_vram = -1;          ///< diagnostic: fixed VRAM-tier experts per layer (-1 = sized from free memory)

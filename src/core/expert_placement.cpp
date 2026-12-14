@@ -12,7 +12,7 @@ bool ExpertKey::operator<(const ExpertKey& o) const { return std::tie(set, layer
 bool ExpertKey::operator==(const ExpertKey& o) const { return set == o.set && layer == o.layer && expert == o.expert; }
 bool ExpertLocation::operator<(const ExpertLocation& o) const { return std::tie(host, gpu) < std::tie(o.host, o.gpu); }
 bool ExpertLocation::operator==(const ExpertLocation& o) const { return host == o.host && gpu == o.gpu; }
-bool ExpertHome::operator==(const ExpertHome& o) const { return key == o.key && location == o.location; }
+bool ExpertAssignment::operator==(const ExpertAssignment& o) const { return key == o.key && location == o.location; }
 
 namespace {
 struct Pool {
@@ -81,7 +81,7 @@ bool validate_expert_placement(const ExpertCatalog& catalog, const std::vector<E
     if (!inputs(catalog, hosts, blobs, pools, err)) return false;
     std::set<ExpertKey> owned;
     std::set<std::pair<ExpertKey, ExpertLocation>> copies;
-    const auto charge = [&](const ExpertHome& home, bool owner) {
+    const auto charge = [&](const ExpertAssignment& home, bool owner) {
         const auto blob = blobs.find(home.key);
         if (blob == blobs.end()) return fail(err, "assignment names an unknown expert");
         if (owner && !owned.insert(home.key).second) return fail(err, "duplicate authoritative owner");
@@ -136,7 +136,7 @@ bool plan_experts(const ExpertCatalog& catalog, const std::vector<ExpertHostBudg
         ++best->second.copies;
         candidate.owners.push_back({blob.key, best->first});
     }
-    std::sort(candidate.owners.begin(), candidate.owners.end(), [](const ExpertHome& a, const ExpertHome& b) { return a.key < b.key; });
+    std::sort(candidate.owners.begin(), candidate.owners.end(), [](const ExpertAssignment& a, const ExpertAssignment& b) { return a.key < b.key; });
     if (!validate_expert_placement(catalog, hosts, candidate, candidate.usage, err)) return false;
     out = std::move(candidate);
     return true;

@@ -1,5 +1,5 @@
 #include "basalt/core/expert_connection.hpp"
-#include <random>
+#include "basalt/core/expert_client.hpp"
 #include <thread>
 #include <functional>
 #include <condition_variable>
@@ -46,18 +46,7 @@ bool reject(platform::TcpStream& stream,const Frame& request,Error code,std::str
     err="worker control: rejected identity, session, sequence or message (code "+std::to_string((uint32_t)code)+")";
     return false;
 }
-bool response(platform::TcpStream& stream,Kind kind,const Session& session,uint64_t ticket,Frame& frame,std::string& err) {
-    if (!receive(stream,frame,deadline(),err)) return false;
-    if (frame.header.session!=session || frame.header.ticket!=ticket) { err="worker control: foreign or stale reply"; return false; }
-    if (frame.header.kind==Kind::Error) {
-        const auto& p=frame.payload;
-        const uint32_t code=uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);
-        err="worker control: peer rejected request (code "+std::to_string(code)+")";
-        return false;
-    }
-    if (frame.header.kind!=kind) { err="worker control: unexpected reply kind"; return false; }
-    return true;
-}
+
 }
 bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,std::string& err,ExpertWeightLoader* loader,ExpertWorkerExecutor* executor) {
     struct Cleanup { ExpertWeightLoader* p; ~Cleanup(){if(p) p->unload();} } cleanup{loader};
@@ -118,55 +107,27 @@ bool check_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     out={};
     if(!requests.empty() && !load) {err="worker control: execution requires a resident load";return false;}
     for(const auto& r:requests) if(!validate_expert_compute(r,err)) return false;
-    Session session{};
-    std::random_device random;
-    do {
-        for (size_t i=0;i<session.size();i+=4) {
-            const auto value=random();
-            for (int j=0;j<4;++j) session[i+(size_t)j]=(uint8_t)(value>>(8*j));
-        }
-    } while (session==Session{});
-    const auto encoded=encode_expert_identity(identity);
-    Frame hello{{Kind::Hello,kIdentityBytes,session,0},encoded},reply;
-    if (!send(stream,hello,deadline(),err) || !response(stream,Kind::Welcome,session,0,reply,err)) return false;
-    if (reply.payload!=encoded) { err="worker control: welcome identity mismatch"; return false; }
+    ExpertClient client(stream);
+    if(!client.hello(identity,err)) return false;
     ExpertControlReport report;
-    uint64_t ticket=0;
-    if(load) {
-        Frame request{{Kind::Load,0,session,++ticket},{}};
-        if(!send(stream,request,deadline(),err) || !receive(stream,reply,std::chrono::steady_clock::now()+std::chrono::minutes(15),err)) return false;
-        if(reply.header.session!=session || reply.header.ticket!=ticket || reply.header.kind!=Kind::Loaded) {
-            err="worker control: foreign or invalid load reply"; return false;
-        }
-        if(!decode_expert_load_report(reply.payload,report.load,err)) return false;
-        out.load=report.load;
-        if(report.load.status!=ExpertLoadStatus::Loaded) { err="worker control: worker refused resident loading"; return false; }
-        uint64_t count=0;
-        for(const auto& pool:report.load.pools) count+=pool.experts;
-        if(report.load.source_bytes!=identity.expert_bytes || count!=identity.expert_count) {
-            err="worker control: loaded bytes or expert count disagree with identity"; return false;
-        }
-    }
+    if(load && !client.load(report.load,err)) {out.load=report.load;return false;}
     for(const auto& r:requests) {
-        Frame execute{{Kind::Execute,0,session,++ticket},encode_expert_compute(r)};
-        execute.header.bytes=(uint32_t)execute.payload.size();const auto begin=std::chrono::steady_clock::now();
-        if(!send(stream,execute,deadline(),err) || !response(stream,Kind::Result,session,ticket,reply,err)) return false;
         ExpertComputeSample sample;sample.request=r;
+        const auto begin=std::chrono::steady_clock::now();
+        if(!client.execute(r,sample.result,err)) return false;
         sample.round_trip_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
-        if(!decode_expert_result(reply.payload,sample.result,err) || !validate_expert_result(r,sample.result,err)) return false;
-        if(observe && !observe(sample,err)) return false;
+        if(observe && !observe(sample,err)) {stream.shutdown();return false;}
     }
+    uint64_t ticket=0;
     for (uint32_t size : {0u,1u,131072u,1048576u,kMaxPayload}) {
-        Frame ping{{Kind::Ping,size,session,++ticket},std::vector<uint8_t>(size)};
-        for (uint32_t i=0;i<size;++i) ping.payload[i]=(uint8_t)(i*131u+ticket);
+        std::vector<uint8_t> ping(size);++ticket;
+        for (uint32_t i=0;i<size;++i) ping[i]=(uint8_t)(i*131u+ticket);
         const auto start=std::chrono::steady_clock::now();
-        if (!send(stream,ping,deadline(),err) || !response(stream,Kind::Pong,session,ticket,reply,err)) return false;
+        if(!client.ping(ping,err)) return false;
         const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
-        if (reply.payload!=ping.payload) { err="worker control: echo payload mismatch"; return false; }
         report.samples.push_back({size,us});
     }
-    Frame close{{Kind::Close,0,session,++ticket},{}};
-    if (!send(stream,close,deadline(),err) || !response(stream,Kind::Closed,session,ticket,reply,err)) return false;
+    if(!client.close(err)) return false;
     out=std::move(report);
     return true;
 }

@@ -39,6 +39,6 @@ position. Each row must match its one-token output bitwise. JSON records input/o
 round-trip time and the executor's host stages. These timings are functional observations, not engine
 throughput or separate CPU/GPU kernel timings. It closes and releases weights after the checks.
 
-This implements expert computation only. The existing serving loop does not yet send these requests;
-`runtime_ready` remains false. Coordinator integration, full-model/context admission, wide prefill and
-distributed quality/serving benchmarks are subsequent gates.
+The [coordinator](expert-coordinator.md) connects this execution path to the existing serving loop.
+Worker diagnostics retain `runtime_ready: false`; workers alone admit no full-model inference.
+Real-model quality, full-length context acceptance and distributed throughput require their own evidence.

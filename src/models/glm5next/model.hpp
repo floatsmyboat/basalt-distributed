@@ -14,6 +14,7 @@
 
 namespace basalt::core {
 class ExpertTier;
+class ExpertCluster;
 struct ExpertTierSpec;
 }  // namespace basalt::core
 
@@ -34,6 +35,7 @@ struct DevTensor {
 
 class GlmModel final : public model::LoadedModel {
 public:
+    GlmModel();
     ~GlmModel() override;
     /// Opens the pack and allocates every dense tensor on the device, their reads queued in `reads`. The sessions, caches
     /// and expert tiers are not yet sized (they arrive with the session layer).
@@ -65,6 +67,7 @@ public:
     /// The tier the routed experts live in: pinned RAM places read from the pack's experts section, their rows computed
     /// by the CPU pool. Null until the start's plan opens it (plan() does, so a session always finds one).
     core::ExpertTier* tier() const { return tier_.get(); }
+    core::ExpertCluster* cluster() const { return cluster_.get(); }
     /// The drafter's block's own tier, for the same reason it has its own experts section: its rows are a different
     /// format from the model's, and the tier plans a placement per layer of its own. Null when the block cannot run.
     core::ExpertTier* draft_tier() const { return draft_tier_.get(); }
@@ -105,6 +108,7 @@ private:
     core::ExpertTierSpec tier_spec() const;
     /// The tier, opened while the start's plan is live so the reads of its places go into `reads`.
     bool ensure_tier(core::LoadPlan& reads, std::string& err);
+    bool ensure_cluster(std::string& err);
     /// The drafter's tier: its spec, and the tier, which is nothing at all when the pack carries no next-n block.
     core::ExpertTierSpec draft_spec() const;
     bool ensure_draft_tier(core::LoadPlan& reads, std::string& err);
@@ -124,6 +128,7 @@ private:
     uint64_t cache_bytes_ = 0;  ///< one session's caches, which the tier leaves room for beside its places
     uint64_t footprint_ = 0;    ///< what the forward pass holds on the card outside a window, this pack's measure
     std::shared_ptr<core::ExpertTier> tier_;
+    std::unique_ptr<core::ExpertCluster> cluster_;
     std::shared_ptr<core::ExpertTier> draft_tier_;   ///< the drafter block's own, null when it cannot run
     float* h_rows_ = nullptr;   ///< pinned: the CPU pool's expert rows, kExpertRows x n_used x n_embd
     float* h_rows_dev_ = nullptr;   ///< the same, as the card reads them
