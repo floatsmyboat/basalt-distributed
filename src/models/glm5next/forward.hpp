@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 
 #include "models/glm5next/pack.hpp"
+#include "basalt/core/expert_execution.hpp"
 
 namespace basalt::prefill::mmq {
 class Context;
@@ -265,6 +266,7 @@ private:
     void* h_join_ = nullptr;           ///< the word, in memory the card spins on
     void* d_join_ = nullptr;           ///< the same word, mapped for the card
     uint32_t join_seq_ = 0;            ///< the value the next block's sum queues behind
+    core::ExpertCompletion expert_completion_;
 };
 
 }  // namespace basalt::models::glm5next

@@ -100,13 +100,21 @@ void ExpertTier::land_all() {
 
 void ExpertTier::settle() {
     std::string err;
-    if (!await_reads(err)) basalt::log::error(s_.area.c_str(), "%s", err.c_str());
+    if (!drain(err)) basalt::log::error(s_.area.c_str(), "%s", err.c_str());
+}
+
+bool ExpertTier::drain(std::string& err) {
+    finish_cpu();
+    std::string first;
+    if (!await_reads(first) && first.empty()) first = "tier drain: expert read failed";
     land_all();
     for (const auto& [name, st] : std::array<std::pair<const char*, cudaStream_t>, 3>{
              {{"copy", copy_stream_}, {"out", out_stream_}, {"fetch", fetch_stream_}}}) {
-        if (const cudaError_t ce = cudaStreamSynchronize(st); ce != cudaSuccess)
-            basalt::log::error(s_.area.c_str(), "tier settle %s sync: %s", name, cudaGetErrorString(ce));
+        if (st) if (const cudaError_t ce = cudaStreamSynchronize(st); ce != cudaSuccess && first.empty())
+            first = std::string("tier drain ") + name + " sync: " + cudaGetErrorString(ce);
     }
+    if (!first.empty()) { err = first; return false; }
+    return true;
 }
 
 void ExpertTier::begin_token(int n_tokens) {

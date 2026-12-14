@@ -310,6 +310,8 @@ public:
 
     /// The copies under way land: every expert is in its place. A prompt reads the places, so it comes first.
     void settle();
+    /// Joins CPU jobs, file reads and tier copies, reporting the first failure after draining every stream.
+    bool drain(std::string& err);
     /// Where a resident copy of (layer, e) lives: a main card slot, a second card slot or the pinned RAM tier; all null
     /// when only the file has it. Read-only: no stamp, no promotion.
     struct Source {
