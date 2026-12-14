@@ -300,6 +300,10 @@ if(NOT _iq_python STREQUAL "")
               --engine $<TARGET_FILE:basalt>)
     set_tests_properties(worker_control_cli PROPERTIES TIMEOUT 90)
     endif()
+    basalt_gpu_test(NAME worker_compute_cli
+      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/worker_compute_test.py
+              --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})
+    set_tests_properties(worker_compute_cli PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
     basalt_gpu_test(NAME glm5next_peer_start
       COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_expert_start_test.py
               --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})

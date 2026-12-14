@@ -1,4 +1,5 @@
 #include "worker.hpp"
+#include "worker_probe.hpp"
 #include "basalt/core/expert_connection.hpp"
 #include "basalt/core/expert_resources.hpp"
 #include "basalt/log.hpp"
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <map>
 #include <sstream>
+#include <cstring>
 
 namespace basalt::program::cli {
 namespace {
@@ -25,7 +27,7 @@ std::string load_json(const core::ExpertLoadReport& r) {
     }
     out<<"]}"; return out.str();
 }
-class ResidentWeights final:public core::ExpertWeightLoader {
+class ResidentWeights final:public core::ExpertWeightLoader,public core::ExpertWorkerExecutor {
 public:
     ResidentWeights(const std::string& path,const model::ModelAdapter& adapter,const core::ExpertCatalog& catalog,
                     const std::vector<core::ExpertHostBudget>& hosts,const core::ExpertPlacement& placement,
@@ -37,13 +39,18 @@ public:
         bool ok=verify(err) && core::expert_load_plan(file_bytes_,catalog_,hosts_,placement_,identity_.host,plan,err);
         if(ok) {
             store_=std::make_unique<core::ExpertStore>(path_,std::move(plan));
-            ok=store_->load(cancel,report,err);
+            executor_=adapter_.expert_executor(path_,*store_,err);
+            ok=executor_ && store_->load(cancel,report,err);
             if(ok && !verify(err)) { store_->unload(); report.status=core::ExpertLoadStatus::Failed; ok=false; }
         }
         std::printf("{\"event\":\"load-result\",\"runtime_ready\":false,\"load\":%s}\n",load_json(report).c_str());
         return ok;
     }
-    void unload() noexcept override { if(store_) store_->unload(); }
+    bool execute(const core::ExpertComputeRequest& r,const std::atomic<bool>& cancel,core::ExpertComputeResult& result,std::string& err) override {
+        if(!executor_ || !store_ || !store_->ready()) {err="worker: weights not admitted";return false;}
+        return executor_->execute(r,cancel,result,err);
+    }
+    void unload() noexcept override {executor_.reset();if(store_) store_->unload();}
 private:
     bool verify(std::string& err) {
         core::ModelFile file;
@@ -68,24 +75,28 @@ private:
     core::ExpertWorkerIdentity identity_;
     uint64_t file_bytes_;
     std::unique_ptr<core::ExpertStore> store_;
+    std::unique_ptr<core::ExpertWorkerExecutor> executor_;
 };
 }
 int worker_subcommand(int argc,char** argv,bool check) {
     std::map<std::string,std::string> args;
-    bool load=false;
+    bool load=false,compute=false;
     for (int i=2;i<argc;++i) {
         const std::string arg=argv[i];
         if (arg=="--help" || arg=="-h") {
             std::printf("basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID\n"
-                        "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID [--load]\n"
+                        "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID [--load|--execute]\n"
                         "--load checks assigned resident weights and releases them on close; no inference readiness.\n");
+            std::printf("--execute also checks native expert rows at four window widths and all token positions.\n");
             return 0;
         }
         if(arg=="--load" && check && !load) { load=true; continue; }
+        if(arg=="--execute" && check && !compute) {compute=true;continue;}
         if ((arg!="--model" && arg!="--resources" && arg!="--host" && arg!=(check?"--connect":"--listen")) ||
             args.count(arg) || i+1==argc) return fail("invalid, duplicate or incomplete worker option");
         args[arg]=argv[++i];
     }
+    load=load || compute;
     if (args.size()!=4) return fail("worker requires endpoint, --model, --resources and --host");
     uint32_t host=0;
     const auto& text=args["--host"];
@@ -116,7 +127,27 @@ int worker_subcommand(int argc,char** argv,bool check) {
         if (check) {
             if (!stream.connect(endpoint,deadline,err)) return fail(err);
             core::ExpertControlReport report;
-            if (!core::check_expert_control(stream,identity,report,err,load)) {
+            const auto requests=compute?expert_compute_probes(catalog,placement,host):std::vector<core::ExpertComputeRequest>{};
+            if(compute && requests.empty()) return fail("worker: no owned experts for compute probes");
+            std::map<std::pair<uint32_t,uint32_t>,std::vector<float>> reference;
+            const auto observe=[&](const core::ExpertComputeSample& sample,std::string& detail) {
+                const auto& r=sample.request;const auto& result=sample.result;
+                for(size_t i=0;i<r.routes.size();++i) {
+                    const auto key=std::make_pair(r.layer,r.routes[i].expert);const auto* values=result.values.data()+i*r.width;
+                    if(r.tokens==1) reference[key]=std::vector<float>(values,values+r.width);
+                    else if(!reference.count(key) || std::memcmp(reference.at(key).data(),values,r.width*4)) {
+                        detail="worker: expert output depends on batch width or token position";return false;
+                    }
+                }
+                const auto request=core::encode_expert_compute(r),output=core::encode_expert_result(result);
+                const size_t offset=48+result.rows.size()*4;
+                std::printf("{\"event\":\"expert-result\",\"layer\":%u,\"tokens\":%u,\"picks\":%u,\"rows\":%zu,\"cpu_rows\":%u,\"gpu_rows\":%u,\"round_trip_us\":%.3f,\"total_us\":%llu,\"prepare_us\":%llu,\"submit_us\":%llu,\"drain_us\":%llu,\"request_sha256\":\"%s\",\"output_sha256\":\"%s\",\"runtime_ready\":false}\n",
+                    r.layer,r.tokens,r.picks,result.rows.size(),result.cpu_rows,result.gpu_rows,sample.round_trip_us,
+                    (unsigned long long)result.total_us,(unsigned long long)result.prepare_us,(unsigned long long)result.submit_us,(unsigned long long)result.drain_us,
+                    core::sha256_hex(core::sha256(request.data(),request.size())).c_str(),core::sha256_hex(core::sha256(output.data()+offset,output.size()-offset)).c_str());
+                return true;
+            };
+            if (!core::check_expert_control(stream,identity,report,err,load,requests,observe)) {
                 if(report.load.status!=core::ExpertLoadStatus::None)
                     std::printf("{\"event\":\"worker-load\",\"runtime_ready\":false,\"load\":%s}\n",load_json(report.load).c_str());
                 return fail(err);
@@ -125,13 +156,13 @@ int worker_subcommand(int argc,char** argv,bool check) {
                 host,core::sha256_hex(identity.pack).c_str(),core::sha256_hex(identity.owners).c_str(),
                 (unsigned long long)identity.expert_count,(unsigned long long)identity.expert_bytes);
             for (size_t i=0;i<report.samples.size();++i) std::printf("%s{\"bytes\":%llu,\"round_trip_us\":%.3f}",i?",":"",(unsigned long long)report.samples[i].bytes,report.samples[i].round_trip_us);
-            std::printf("],\"released_on_close\":true,\"load\":%s}\n",load_json(report.load).c_str());
+            std::printf("],\"released_on_close\":true,\"computed_batches\":%zu,\"load\":%s}\n",requests.size(),load_json(report.load).c_str());
         } else {
             platform::TcpListener listener;
             if (!listener.open(endpoint,err)) return fail(err);
             std::printf("{\"event\":\"listening\",\"port\":%u,\"host\":%u,\"runtime_ready\":false}\n",(unsigned)listener.port(),host);
             ResidentWeights weights(args["--model"],*adapter,catalog,resources,placement,identity,file.file_bytes());
-            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights)) return fail(err);
+            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights,&weights)) return fail(err);
             std::printf("{\"event\":\"closed\",\"runtime_ready\":false}\n");
         }
     } catch (const std::exception& e) { return fail(std::string("worker control failed: ")+e.what()); }

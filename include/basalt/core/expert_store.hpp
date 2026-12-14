@@ -4,6 +4,7 @@
 #include <memory>
 
 namespace basalt::core {
+struct ExpertResidentBlob {const uint8_t* data=nullptr; uint64_t bytes=0; int32_t gpu=-1;};
 
 class ExpertWeightLoader {
 public:
@@ -24,7 +25,8 @@ public:
     void unload() noexcept override;
     bool ready() const;
     /// A process-local pointer only, on the pool's device or in pinned RAM. Null until the whole load succeeds.
-    const uint8_t* blob(ExpertKey key) const;
+    ExpertResidentBlob expert(ExpertKey key) const;
+    const ExpertLoadPlan& plan() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

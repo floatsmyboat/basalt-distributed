@@ -26,6 +26,12 @@ int main() {
     check(client.connect(endpoint,deadline(),err),"connect");
     check(listener.accept(server,deadline(),err),"accept");
     char byte=0;
+    bool input=true;
+    check(server.probe_input(input,err) && !input,"nonblocking empty probe");
+    byte=19;
+    check(client.write_all(&byte,1,deadline(),err) && server.probe_input(input,err) && input,"probe sees input");
+    byte=0;
+    check(server.read_exact(&byte,1,deadline(),err) && byte==19,"probe does not consume input");
     check(!server.read_exact(&byte,1,deadline(10),err) && err.find("deadline")!=std::string::npos,"stalled read times out");
     check(!server.read_exact(nullptr,1,deadline(),err),"null nonempty read refused");
     std::vector<uint8_t> sent(4u<<20),got(sent.size());
@@ -45,6 +51,7 @@ int main() {
     reader.join();
     check(!read_ok,"shutdown interrupts pending I/O");
     server.close();
+    check(moved.probe_input(input,err) && input,"probe detects peer EOF");
     check(!moved.read_exact(&byte,1,deadline(),err),"peer close detected");
     check(!moved.write_all(sent.data(),sent.size(),deadline(),err),"closed peer fails without broken-pipe signal");
     moved.close();

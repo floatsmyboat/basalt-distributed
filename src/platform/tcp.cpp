@@ -169,6 +169,16 @@ bool TcpStream::read_exact(void* data, size_t bytes, TcpDeadline deadline, std::
     }
     return true;
 }
+bool TcpStream::probe_input(bool& ready,std::string& err) {
+    ready=false;
+    if(!valid()) {err="TCP stream is closed";return false;}
+    char byte=0;
+    const int n=(int)::recv(socket_of(handle_),&byte,1,MSG_PEEK);
+    if(n>=0) {ready=true;return true;}
+    const int code=error_code();
+    if(retry(code)) return true;
+    return fail(err,"peek",code);
+}
 bool TcpStream::write_all(const void* data, size_t bytes, TcpDeadline deadline, std::string& err) {
     if (!valid() || (bytes && !data)) { err = "invalid TCP write"; return false; }
     const auto* src = (const char*) data;

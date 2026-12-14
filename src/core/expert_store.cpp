@@ -27,8 +27,11 @@ struct ExpertStore::Impl {
     std::string path;
     ExpertLoadPlan plan;
     std::vector<uint8_t*> memory;
+    std::map<ExpertKey,size_t> lookup;
     bool ready=false;
-    Impl(std::string p,ExpertLoadPlan s):path(std::move(p)),plan(std::move(s)),memory(plan.pools.size(),nullptr) {}
+    Impl(std::string p,ExpertLoadPlan s):path(std::move(p)),plan(std::move(s)),memory(plan.pools.size(),nullptr) {
+        for(size_t i=0;i<plan.entries.size();++i) lookup.emplace(plan.entries[i].key,i);
+    }
     void release() noexcept {
         ready=false;
         for(size_t i=0;i<memory.size();++i) if(memory[i]) {
@@ -52,10 +55,12 @@ ExpertStore::ExpertStore(std::string path,ExpertLoadPlan plan):impl_(new Impl(st
 ExpertStore::~ExpertStore() { unload(); }
 void ExpertStore::unload() noexcept { impl_->release(); }
 bool ExpertStore::ready() const { return impl_->ready; }
-const uint8_t* ExpertStore::blob(ExpertKey key) const {
-    if(!ready()) return nullptr;
-    for(const auto& entry:impl_->plan.entries) if(entry.key==key) return impl_->memory[entry.pool]+entry.offset;
-    return nullptr;
+const ExpertLoadPlan& ExpertStore::plan() const {return impl_->plan;}
+ExpertResidentBlob ExpertStore::expert(ExpertKey key) const {
+    const auto found=impl_->lookup.find(key);
+    if(!ready() || found==impl_->lookup.end()) return {};
+    const auto& entry=impl_->plan.entries[found->second];
+    return {impl_->memory[entry.pool]+entry.offset,entry.bytes,impl_->plan.pools[entry.pool].gpu};
 }
 bool ExpertStore::load(const std::atomic<bool>& cancel,ExpertLoadReport& report,std::string& err) {
     auto& m=*impl_;

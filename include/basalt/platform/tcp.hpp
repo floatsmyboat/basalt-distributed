@@ -23,6 +23,8 @@ public:
     TcpStream& operator=(TcpStream&& other) noexcept;
     bool connect(const TcpEndpoint& endpoint, TcpDeadline deadline, std::string& err);
     bool read_exact(void* data, size_t bytes, TcpDeadline deadline, std::string& err);
+    /// Nonblocking peek. Input or EOF sets ready; no byte is consumed. One I/O driver at a time.
+    bool probe_input(bool& ready,std::string& err);
     bool write_all(const void* data, size_t bytes, TcpDeadline deadline, std::string& err);
     /// May run beside I/O to wake it. Join the I/O driver before close, move or destruction.
     void shutdown() noexcept;

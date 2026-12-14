@@ -27,6 +27,10 @@ bool valid(const Header& h, std::string& err) {
             return h.ticket != 0 && h.bytes == 0 ? true : fail("invalid close envelope");
         case Kind::Loaded:
             return h.ticket != 0 && h.bytes>=40 && h.bytes<=40+65*56 && (h.bytes-40)%56==0 ? true : fail("invalid load report envelope");
+        case Kind::Execute:
+            return h.ticket!=0 && h.bytes>=32 && h.bytes%4==0 ? true : fail("invalid execute envelope");
+        case Kind::Result:
+            return h.ticket!=0 && h.bytes>=56 && h.bytes%4==0 ? true : fail("invalid result envelope");
         case Kind::Error:
             return h.bytes == 4 ? true : fail("invalid error envelope");
     }

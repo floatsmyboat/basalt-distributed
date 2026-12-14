@@ -18,7 +18,7 @@ Every frame starts with 40 bytes. Integers are unsigned little-endian; no compil
 | --- | ---: | --- |
 | 0 | 8 | ASCII `BASALTX1` |
 | 8 | 2 | Protocol version, 1 |
-| 10 | 2 | Kind: Hello 1, Welcome 2, Ping 3, Pong 4, Close 5, Closed 6, Error 7, Load 8, Loaded 9 |
+| 10 | 2 | Kind: Hello 1, Welcome 2, Ping 3, Pong 4, Close 5, Closed 6, Error 7, Load 8, Loaded 9, Execute 10, Result 11 |
 | 12 | 4 | Payload byte count, at most 2 MiB |
 | 16 | 16 | Nonzero connection session identity |
 | 32 | 8 | Execution ticket, at most 2^61 − 1 |
@@ -79,4 +79,5 @@ the host reserve even when all experts are on GPUs. The coordinator checks total
 Close unloads before its acknowledgement; any failed load, send or session also unloads. Disconnect or
 pipelined input during loading cancels cooperatively between bounded read/copy chunks and drains all threads
 and CUDA streams before releasing storage. A blocked filesystem read must return before cancellation completes.
-The execution backend and actual inference readiness remain subsequent steps.
+The [bounded expert computation](expert-worker-compute.md) extension uses admitted weights. Coordinator
+integration and actual inference readiness remain subsequent steps.

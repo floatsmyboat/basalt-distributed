@@ -26,6 +26,7 @@ struct ExpertBlob {
 struct ExpertCatalog {
     std::vector<ExpertBlob> experts;
     Sha256Digest layout_identity{}; ///< Adapter's digest of the actual packed layouts, including their formats.
+    uint32_t width=0,picks=0; ///< Adapter-supplied routed activation geometry.
 };
 
 /// Available bytes are a snapshot; reserves include non-expert weights, KV, scratch, staging and safety headroom.

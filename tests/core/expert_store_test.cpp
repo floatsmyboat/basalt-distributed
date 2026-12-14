@@ -22,14 +22,14 @@ int main() {
     std::atomic<bool> cancel{false};
     ExpertLoadReport report;
     ExpertStore store(file.path,plan);
-    check(!store.ready() && !store.blob(catalog.experts[0].key),"no pointer before commit");
+    check(!store.ready() && !store.expert(catalog.experts[0].key).data,"no pointer before commit");
     for(int repeat=0;repeat<2;++repeat) {
         check(store.load(cancel,report,err),err.c_str());
         check(store.ready() && report.status==ExpertLoadStatus::Loaded && report.verified_samples==7,"all assigned blobs verified before commit");
         uint64_t total=0;
         for(const auto& entry:plan.entries) {
             total+=entry.bytes;
-            const auto* pointer=store.blob(entry.key);
+            const auto* pointer=store.expert(entry.key).data;
             check(pointer!=nullptr,"owned expert published");
             if(!pointer) continue;
             std::vector<uint8_t> actual(entry.bytes);
@@ -41,9 +41,9 @@ int main() {
             check(!std::memcmp(actual.data(),file.bytes.data()+entry.file_offset,actual.size()),"full assigned payload equals source");
         }
         check(report.source_bytes==total,"only assigned source bytes counted");
-        check(!store.blob(catalog.experts[3].key) && !store.blob(catalog.experts[4].key),"unowned and draft never published");
+        check(!store.expert(catalog.experts[3].key).data && !store.expert(catalog.experts[4].key).data,"unowned and draft never published");
         store.unload(); store.unload();
-        check(!store.ready() && !store.blob(catalog.experts[0].key),"unload retracts all pointers and is idempotent");
+        check(!store.ready() && !store.expert(catalog.experts[0].key).data,"unload retracts all pointers and is idempotent");
     }
     cancel.store(true);
     check(!store.load(cancel,report,err) && report.status==ExpertLoadStatus::Cancelled && !store.ready(),"pre-cancelled store stays empty");
@@ -58,7 +58,7 @@ int main() {
     bad_read.entries.back().file_offset=file.bytes.size()+4096;
     ExpertStore rollback(file.path,bad_read);
     check(!rollback.load(cancel,report,err) && report.status==ExpertLoadStatus::Failed && !rollback.ready() &&
-          !rollback.blob(plan.entries.front().key),"read failure rolls back every allocated pool");
+          !rollback.expert(plan.entries.front().key).data,"read failure rolls back every allocated pool");
     check(store.load(cancel,report,err),"fresh load succeeds after refusal and rollback");
     store.unload();
     std::printf("expert store: %d failures\n",fails);

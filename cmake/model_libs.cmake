@@ -465,7 +465,7 @@ if(BASALT_MODEL_GLM5NEXT)
 # GLM-5.3-Flash (glm5next): the model directory, ported bottom-up. The registry answers the architecture: the adapter
 # validates and describes the file and loads it into a GlmModel; the experts are resident, so the model runs on one card.
 add_library(model_glm5next STATIC src/models/glm5next/adapter.cpp src/models/glm5next/pack.cpp
-                                  src/models/glm5next/expert_catalog.cpp
+                                  src/models/glm5next/expert_catalog.cpp src/models/glm5next/expert_worker.cpp
                                   src/models/glm5next/model.cpp src/models/glm5next/cache.cpp
                                   src/models/glm5next/cache_buf.cpp
                                   src/models/glm5next/session.cpp
@@ -485,6 +485,11 @@ target_include_directories(model_glm5next PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(model_glm5next PUBLIC model tokenizer core kernels expert_tier ${_gpu_runtime_target} warnings)
 if(BUILD_TESTING)
   # the recurrent KDA step against a CPU oracle at the model's head geometry (GPU)
+  add_executable(glm5next_expert_worker_test tests/models/glm5next/expert_worker_test.cpp)
+  target_link_libraries(glm5next_expert_worker_test PRIVATE model_glm5next)
+  basalt_embed_manifest(glm5next_expert_worker_test)
+  basalt_gpu_test(NAME glm5next_expert_worker COMMAND glm5next_expert_worker_test)
+  set_tests_properties(glm5next_expert_worker PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   add_executable(kda_parity tests/models/glm5next/kernels/kda_parity.cpp)
   target_include_directories(kda_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
   target_link_libraries(kda_parity PRIVATE model_glm5next ${_gpu_runtime_target})

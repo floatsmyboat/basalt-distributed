@@ -8,6 +8,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/core/decode_host_timing.hpp"
+#include "basalt/core/expert_compute.hpp"
 #include "basalt/core/window_parts.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -39,6 +40,7 @@ struct ConversationKvSource;
 class ConversationKvRead;
 struct Json;
 struct ExpertCatalog;
+class ExpertStore;
 class LoadPlan;
 class ModelFile;
 }
@@ -575,6 +577,9 @@ public:
     /// Metadata-only expert inventory for capacity planning; does not load weights or create a device context.
     virtual Result expert_catalog(const std::string&, core::ExpertCatalog&) const {
         return {Status::NotImplemented, "this architecture has no expert inventory"};
+    }
+    virtual std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(const std::string&,const core::ExpertStore&,std::string& err) const {
+        err="this architecture has no worker executor";return nullptr;
     }
     /// The model a start runs, before its plan; null for a model with its own start (run()).
     virtual std::unique_ptr<LoadedModel> make_model() const { return nullptr; }

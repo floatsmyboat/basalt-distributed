@@ -19,6 +19,7 @@ bool read_expert_catalog(const std::string& path, core::ExpertCatalog& out, std:
         return false;
     }
     core::ExpertCatalog catalog;
+    catalog.width=(uint32_t)g.n_embd; catalog.picks=(uint32_t)g.n_used;
     const auto add = [&](core::ExpertSet set, const std::vector<ExpertLayer>& layers, const core::FileRange& range,
                          int first, int end) {
         std::vector<std::pair<uint64_t, uint64_t>> intervals;
