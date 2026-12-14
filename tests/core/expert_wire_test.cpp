@@ -17,12 +17,12 @@ int main() {
     check(raw[0]=='B' && raw[8]==1 && raw[10]==3 && raw[14]==32 && raw[32]==255 && raw[39]==31,"fixed little-endian envelope");
     wire::Header parsed;
     check(wire::decode_header(raw,parsed,err) && parsed.ticket==h.ticket && parsed.bytes==h.bytes && parsed.session==h.session,"round trip");
-    for (auto kind : {wire::Kind::Hello,wire::Kind::Welcome,wire::Kind::Ping,wire::Kind::Pong,wire::Kind::Close,wire::Kind::Closed,wire::Kind::Error}) {
+    for (auto kind : {wire::Kind::Hello,wire::Kind::Welcome,wire::Kind::Ping,wire::Kind::Pong,wire::Kind::Close,wire::Kind::Closed,wire::Kind::Error,wire::Kind::Load,wire::Kind::Loaded}) {
         auto valid=h;
         valid.kind=kind;
         valid.ticket=(kind==wire::Kind::Hello || kind==wire::Kind::Welcome)?0:7;
         valid.bytes=(kind==wire::Kind::Hello || kind==wire::Kind::Welcome)?wire::kIdentityBytes:
-                    (kind==wire::Kind::Close || kind==wire::Kind::Closed)?0:kind==wire::Kind::Error?4:19;
+                    (kind==wire::Kind::Close || kind==wire::Kind::Closed || kind==wire::Kind::Load)?0:kind==wire::Kind::Error?4:kind==wire::Kind::Loaded?96:19;
         check(wire::encode_header(valid,raw,err) && wire::decode_header(raw,parsed,err),"each control kind encodes");
     }
     check(wire::encode_header(h,raw,err),"restore valid envelope");
@@ -40,7 +40,7 @@ int main() {
     check(!wire::decode_header(raw,parsed,err),"ticket overflow refused");
     raw=good; for(size_t i=32;i<40;++i) raw[i]=0;
     check(!wire::decode_header(raw,parsed,err),"missing request ticket refused");
-    for (auto kind : {wire::Kind::Hello,wire::Kind::Welcome,wire::Kind::Close,wire::Kind::Closed,wire::Kind::Error}) {
+    for (auto kind : {wire::Kind::Hello,wire::Kind::Welcome,wire::Kind::Close,wire::Kind::Closed,wire::Kind::Error,wire::Kind::Load,wire::Kind::Loaded}) {
         auto invalid=h; invalid.kind=kind;
         check(!wire::encode_header(invalid,raw,err),"kind-specific malformed payload shape refused");
     }

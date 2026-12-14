@@ -20,6 +20,16 @@ target_link_libraries(expert_connection_test PRIVATE expert_transport Threads::T
 basalt_embed_manifest(expert_connection_test)
 basalt_cpu_test(NAME expert_connection_test COMMAND expert_connection_test)
 set_tests_properties(expert_connection_test PROPERTIES TIMEOUT 30)
+add_executable(expert_load_test tests/core/expert_load_test.cpp)
+target_link_libraries(expert_load_test PRIVATE expert_transport)
+basalt_embed_manifest(expert_load_test)
+basalt_cpu_test(NAME expert_load_test COMMAND expert_load_test)
+
+add_executable(expert_store_test tests/core/expert_store_test.cpp)
+target_link_libraries(expert_store_test PRIVATE core ${_gpu_runtime_target})
+basalt_embed_manifest(expert_store_test)
+basalt_gpu_test(NAME expert_store_test COMMAND expert_store_test)
+set_tests_properties(expert_store_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp

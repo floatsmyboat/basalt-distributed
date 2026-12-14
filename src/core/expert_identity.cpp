@@ -13,8 +13,9 @@ std::vector<uint8_t> encode_expert_identity(const ExpertWorkerIdentity& i) {
 }
 bool expert_worker_identity(const ModelFile& file, const ExpertCatalog& catalog,
                              const std::vector<ExpertHostBudget>& hosts, uint32_t host,
-                             ExpertWorkerIdentity& out, std::string& err) {
+                             ExpertWorkerIdentity& out, std::string& err, ExpertPlacement* planned) {
     out={};
+    if(planned) *planned={};
     if (std::none_of(hosts.begin(),hosts.end(),[&](const auto& h){return h.host==host;})) {
         err="worker identity: host absent from resource snapshot"; return false;
     }
@@ -61,6 +62,7 @@ bool expert_worker_identity(const ModelFile& file, const ExpertCatalog& catalog,
     identity.owners=sha256(bytes.data(),bytes.size());
     identity.host=host;
     out=identity;
+    if (planned) *planned=std::move(placement);
     return true;
 }
 }  // namespace basalt::core

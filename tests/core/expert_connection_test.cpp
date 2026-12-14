@@ -1,4 +1,5 @@
 #include "basalt/core/expert_connection.hpp"
+#include "basalt/core/expert_load_wire.hpp"
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -40,11 +41,74 @@ void check_native(const core::ExpertWorkerIdentity& client_identity,bool expecte
         check(report.samples.size()==5 && report.samples.back().bytes==wire::kMaxPayload,"all bounded payload probes");
     } else check(report.samples.empty(),"failed handshake exposes no successful partial report");
 }
+struct Weights final:core::ExpertWeightLoader {
+    int mode=0,loads=0,unloads=0;
+    std::atomic<bool> entered{false},cancelled{false};
+    bool resident=false;
+    bool load(const std::atomic<bool>& cancel,core::ExpertLoadReport& report,std::string&) override {
+        ++loads; entered.store(true);
+        if(mode==2) {
+            while(!cancel.load()) std::this_thread::yield();
+            cancelled.store(true); report.status=core::ExpertLoadStatus::Cancelled; return false;
+        }
+        if(mode==3) throw std::runtime_error("test load exception");
+        report.status=mode==1?core::ExpertLoadStatus::Refused:core::ExpertLoadStatus::Loaded;
+        if(mode==1) return false;
+        resident=true;
+        report.source_bytes=identity().expert_bytes;
+        report.pools.push_back({-1,(uint32_t)identity().expert_count,report.source_bytes,report.source_bytes,0,report.source_bytes,0,0});
+        return true;
+    }
+    void unload() noexcept override { ++unloads; resident=false; }
+};
+void load_cases() {
+    for(int mode:{0,1,3}) {
+        Pair pair; if(!pair.open()) { check(false,"load connection"); continue; }
+        Weights weights; weights.mode=mode;
+        bool served=false; std::string detail;
+        std::thread server([&] { served=core::serve_expert_control(pair.server,identity(),detail,&weights); pair.server.close(); });
+        core::ExpertControlReport report;
+        const bool ok=core::check_expert_control(pair.client,identity(),report,pair.error,true);
+        pair.client.close(); server.join();
+        check(ok==(mode==0) && served==(mode==0),"load success/refusal/exception result");
+        check(weights.loads==1 && weights.unloads>0 && !weights.resident,"weights released on every exit");
+        check(report.load.status==(mode==0?core::ExpertLoadStatus::Loaded:mode==1?core::ExpertLoadStatus::Refused:core::ExpertLoadStatus::Failed),"client retains terminal load evidence");
+    }
+    for(int mode=0;mode<3;++mode) {
+        Pair pair; if(!pair.open()) { check(false,"load cancellation connection"); continue; }
+        Weights weights; weights.mode=mode==2?0:2;
+        bool served=false; std::string detail;
+        std::thread server([&] { served=core::serve_expert_control(pair.server,identity(),detail,&weights); pair.server.close(); });
+        wire::Session session{}; session[0]=93;
+        wire::Frame request{{wire::Kind::Hello,wire::kIdentityBytes,session,0},core::encode_expert_identity(identity())},reply;
+        check(wire::send(pair.client,request,deadline(),pair.error) && wire::receive(pair.client,reply,deadline(),pair.error),"load handshake");
+        request={{wire::Kind::Load,0,session,1},{}};
+        check(wire::send(pair.client,request,deadline(),pair.error),"send load");
+        if(mode==2) {
+            check(wire::receive(pair.client,reply,deadline(),pair.error) && reply.header.kind==wire::Kind::Loaded,"load acknowledgement");
+            request.header.ticket=2;
+            check(wire::send(pair.client,request,deadline(),pair.error) && wire::receive(pair.client,reply,deadline(),pair.error) && reply.header.kind==wire::Kind::Error,"duplicate load rejected");
+        } else {
+            const auto limit=deadline();
+            while(!weights.entered.load() && std::chrono::steady_clock::now()<limit) std::this_thread::yield();
+            check(weights.entered.load(),"loader entered");
+            if(mode==1) { // Input cannot be pipelined while weights are being committed.
+                request.header.kind=wire::Kind::Ping; request.header.ticket=2;
+                check(wire::send(pair.client,request,deadline(),pair.error),"pipelined input");
+            } else pair.client.shutdown();
+        }
+        if(mode!=1) pair.client.close();
+        server.join(); pair.client.close();
+        check(!served && !weights.resident && weights.unloads>0,"aborted session drains and unloads");
+        if(mode!=2) check(weights.cancelled.load(),"disconnect or pipelined input cancels loader");
+    }
+}
 }
 int main() {
     std::string err;
     check(core::encode_expert_identity(identity()).size()==wire::kIdentityBytes,"fixed identity layout");
     check_native(identity(),true);
+    load_cases();
     for(int field=0;field<7;++field) {
         auto bad=identity();
         if(field==0) ++bad.pack[0]; else if(field==1) ++bad.meta[0]; else if(field==2) ++bad.catalog[0];

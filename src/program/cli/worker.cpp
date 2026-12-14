@@ -7,21 +7,81 @@
 #include <charconv>
 #include <cstdio>
 #include <map>
+#include <sstream>
 
 namespace basalt::program::cli {
 namespace {
 int fail(const std::string& err) { basalt::log::error("worker", "%s", err.c_str()); return 2; }
+std::string load_json(const core::ExpertLoadReport& r) {
+    std::ostringstream out;
+    out<<"{\"status\":"<<(uint32_t)r.status<<",\"weights_ready\":"<<(r.status==core::ExpertLoadStatus::Loaded?"true":"false")
+       <<",\"source_bytes\":"<<r.source_bytes<<",\"verified_samples\":"<<r.verified_samples<<",\"peak_rss_bytes\":"<<r.peak_rss_bytes
+       <<",\"elapsed_ms\":"<<r.elapsed_ms<<",\"pools\":[";
+    for(size_t i=0;i<r.pools.size();++i) {
+        const auto& p=r.pools[i];
+        out<<(i?",":"")<<"{\"gpu\":"<<p.gpu<<",\"experts\":"<<p.experts<<",\"allocation_bytes\":"<<p.bytes
+           <<",\"source_bytes\":"<<p.source_bytes<<",\"reserve_bytes\":"<<p.reserved<<",\"available_before\":"<<p.before
+           <<",\"available_after\":"<<p.after<<",\"minimum_available\":"<<p.minimum<<"}";
+    }
+    out<<"]}"; return out.str();
+}
+class ResidentWeights final:public core::ExpertWeightLoader {
+public:
+    ResidentWeights(const std::string& path,const model::ModelAdapter& adapter,const core::ExpertCatalog& catalog,
+                    const std::vector<core::ExpertHostBudget>& hosts,const core::ExpertPlacement& placement,
+                    core::ExpertWorkerIdentity identity,uint64_t file_bytes)
+        :path_(path),adapter_(adapter),catalog_(catalog),hosts_(hosts),placement_(placement),identity_(identity),file_bytes_(file_bytes) {}
+    bool load(const std::atomic<bool>& cancel,core::ExpertLoadReport& report,std::string& err) override {
+        report={}; report.status=core::ExpertLoadStatus::Refused;
+        core::ExpertLoadPlan plan;
+        bool ok=verify(err) && core::expert_load_plan(file_bytes_,catalog_,hosts_,placement_,identity_.host,plan,err);
+        if(ok) {
+            store_=std::make_unique<core::ExpertStore>(path_,std::move(plan));
+            ok=store_->load(cancel,report,err);
+            if(ok && !verify(err)) { store_->unload(); report.status=core::ExpertLoadStatus::Failed; ok=false; }
+        }
+        std::printf("{\"event\":\"load-result\",\"runtime_ready\":false,\"load\":%s}\n",load_json(report).c_str());
+        return ok;
+    }
+    void unload() noexcept override { if(store_) store_->unload(); }
+private:
+    bool verify(std::string& err) {
+        core::ModelFile file;
+        core::ExpertCatalog catalog;
+        if(!file.open(path_,err)) return false;
+        if(file.range("meta").size()>(16u<<20)) { err="worker metadata exceeds 16 MiB"; return false; }
+        if(!file.load_meta(err)) return false;
+        const auto result=adapter_.expert_catalog(path_,catalog);
+        if(!result.ok()) { err=result.message; return false; }
+        core::ExpertWorkerIdentity now;
+        if(!core::expert_worker_identity(file,catalog,hosts_,identity_.host,now,err)) return false;
+        if(core::encode_expert_identity(now)!=core::encode_expert_identity(identity_)) {
+            err="worker: model identity changed while loading"; return false;
+        }
+        return true;
+    }
+    std::string path_;
+    const model::ModelAdapter& adapter_;
+    const core::ExpertCatalog& catalog_;
+    const std::vector<core::ExpertHostBudget>& hosts_;
+    const core::ExpertPlacement& placement_;
+    core::ExpertWorkerIdentity identity_;
+    uint64_t file_bytes_;
+    std::unique_ptr<core::ExpertStore> store_;
+};
 }
 int worker_subcommand(int argc,char** argv,bool check) {
     std::map<std::string,std::string> args;
+    bool load=false;
     for (int i=2;i<argc;++i) {
         const std::string arg=argv[i];
         if (arg=="--help" || arg=="-h") {
             std::printf("basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID\n"
-                        "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID\n"
-                        "Bootstrap identity/framing checks only; no expert loading or inference readiness.\n");
+                        "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID [--load]\n"
+                        "--load checks assigned resident weights and releases them on close; no inference readiness.\n");
             return 0;
         }
+        if(arg=="--load" && check && !load) { load=true; continue; }
         if ((arg!="--model" && arg!="--resources" && arg!="--host" && arg!=(check?"--connect":"--listen")) ||
             args.count(arg) || i+1==argc) return fail("invalid, duplicate or incomplete worker option");
         args[arg]=argv[++i];
@@ -48,24 +108,30 @@ int worker_subcommand(int argc,char** argv,bool check) {
     const auto read=adapter->expert_catalog(args["--model"],catalog);
     if (!read.ok()) return fail(read.message);
     core::ExpertWorkerIdentity identity;
-    if (!core::expert_worker_identity(file,catalog,resources,host,identity,err)) return fail(err);
+    core::ExpertPlacement placement;
+    if (!core::expert_worker_identity(file,catalog,resources,host,identity,err,&placement)) return fail(err);
     try {
         platform::TcpStream stream;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
         if (check) {
             if (!stream.connect(endpoint,deadline,err)) return fail(err);
             core::ExpertControlReport report;
-            if (!core::check_expert_control(stream,identity,report,err)) return fail(err);
+            if (!core::check_expert_control(stream,identity,report,err,load)) {
+                if(report.load.status!=core::ExpertLoadStatus::None)
+                    std::printf("{\"event\":\"worker-load\",\"runtime_ready\":false,\"load\":%s}\n",load_json(report.load).c_str());
+                return fail(err);
+            }
             std::printf("{\"event\":\"worker-check\",\"handshake_ok\":true,\"runtime_ready\":false,\"host\":%u,\"pack_sha256\":\"%s\",\"owners_sha256\":\"%s\",\"owned_experts\":%llu,\"owned_bytes\":%llu,\"samples\":[",
                 host,core::sha256_hex(identity.pack).c_str(),core::sha256_hex(identity.owners).c_str(),
                 (unsigned long long)identity.expert_count,(unsigned long long)identity.expert_bytes);
             for (size_t i=0;i<report.samples.size();++i) std::printf("%s{\"bytes\":%llu,\"round_trip_us\":%.3f}",i?",":"",(unsigned long long)report.samples[i].bytes,report.samples[i].round_trip_us);
-            std::printf("]}\n");
+            std::printf("],\"released_on_close\":true,\"load\":%s}\n",load_json(report.load).c_str());
         } else {
             platform::TcpListener listener;
             if (!listener.open(endpoint,err)) return fail(err);
             std::printf("{\"event\":\"listening\",\"port\":%u,\"host\":%u,\"runtime_ready\":false}\n",(unsigned)listener.port(),host);
-            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err)) return fail(err);
+            ResidentWeights weights(args["--model"],*adapter,catalog,resources,placement,identity,file.file_bytes());
+            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights)) return fail(err);
             std::printf("{\"event\":\"closed\",\"runtime_ready\":false}\n");
         }
     } catch (const std::exception& e) { return fail(std::string("worker control failed: ")+e.what()); }

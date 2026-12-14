@@ -53,12 +53,16 @@ bool inputs(const ExpertCatalog& catalog, const std::vector<ExpertHostBudget>& h
     return true;
 }
 
-bool aligned(uint64_t bytes, ExpertLocation where, uint64_t& out) {
+}  // namespace
+
+bool expert_allocation_bytes(uint64_t bytes, ExpertLocation where, uint64_t& out) {
     const uint64_t mask = where.gpu == -1 ? 63 : 255;
     if (bytes > std::numeric_limits<uint64_t>::max() - mask) return false;
     out = (bytes + mask) & ~mask;
     return true;
 }
+
+namespace {
 
 std::vector<ExpertMemoryUse> usage_of(const Pools& pools) {
     std::vector<ExpertMemoryUse> usage;
@@ -85,7 +89,7 @@ bool validate_expert_placement(const ExpertCatalog& catalog, const std::vector<E
         auto found = pools.find(home.location);
         if (found == pools.end()) return fail(err, "assignment names an unknown host or memory pool");
         uint64_t bytes = 0;
-        if (!aligned(blob->second, home.location, bytes)) return fail(err, "aligned expert size overflow");
+        if (!expert_allocation_bytes(blob->second, home.location, bytes)) return fail(err, "aligned expert size overflow");
         Pool& pool = found->second;
         if (bytes > pool.capacity - pool.used) return fail(err, "expert copies exceed memory budget");
         pool.used += bytes;
@@ -116,7 +120,7 @@ bool plan_experts(const ExpertCatalog& catalog, const std::vector<ExpertHostBudg
         uint64_t cost = 0;
         for (auto pool = pools.begin(); pool != pools.end(); ++pool) {
             uint64_t bytes = 0;
-            if (!aligned(blob.bytes, pool->first, bytes) || bytes > pool->second.capacity - pool->second.used) continue;
+            if (!expert_allocation_bytes(blob.bytes, pool->first, bytes) || bytes > pool->second.capacity - pool->second.used) continue;
             const bool gpu = pool->first.gpu >= 0;
             const bool best_gpu = best != pools.end() && best->first.gpu >= 0;
             if (best == pools.end() || (gpu && !best_gpu) || (gpu == best_gpu && pool->second.used < best->second.used)) {

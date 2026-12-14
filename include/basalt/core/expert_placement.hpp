@@ -19,6 +19,7 @@ struct ExpertKey {
 struct ExpertBlob {
     ExpertKey key;
     uint64_t bytes = 0;
+    uint64_t file_offset = 0; ///< Absolute offset in the adapter's pack; never a mapped weight pointer.
 };
 
 /// File-derived sizes, without device pointers or mapped weight storage.
@@ -68,6 +69,7 @@ struct ExpertPlacement {
 /// Output is empty on failure. Input order never changes the resulting owners or usage.
 bool plan_experts(const ExpertCatalog& catalog, const std::vector<ExpertHostBudget>& hosts,
                   ExpertPlacement& out, std::string& err);
+bool expert_allocation_bytes(uint64_t bytes, ExpertLocation location, uint64_t& out);
 
 /// Recomputes usage and checks complete, unique ownership, locations and all replica charges.
 /// RAM allocations align to 64 bytes and GPU allocations to 256 bytes, one allocation per expert copy.

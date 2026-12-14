@@ -1,5 +1,7 @@
 #include "basalt/core/expert_connection.hpp"
 #include <random>
+#include <thread>
+#include "basalt/core/expert_load_wire.hpp"
 
 namespace basalt::core {
 namespace {
@@ -27,7 +29,8 @@ bool response(platform::TcpStream& stream,Kind kind,const Session& session,uint6
     return true;
 }
 }
-bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,std::string& err) {
+bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,std::string& err,ExpertWeightLoader* loader) {
+    struct Cleanup { ExpertWeightLoader* p; ~Cleanup(){if(p) p->unload();} } cleanup{loader};
     Frame request;
     if (!receive(stream,request,deadline(),err)) return false;
     if (request.header.kind!=Kind::Hello) return reject(stream,request,Error::Message,err);
@@ -37,6 +40,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     Frame welcome{{Kind::Welcome,kIdentityBytes,session,0},encoded};
     if (!send(stream,welcome,deadline(),err)) return false;
     uint64_t previous=0;
+    bool weights=false;
     for (;;) {
         if (!receive(stream,request,deadline(),err)) return false;
         if (request.header.session!=session) return reject(stream,request,Error::Session,err);
@@ -46,13 +50,41 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
             request.header.kind=Kind::Pong;
             if (!send(stream,request,deadline(),err)) return false;
         } else if (request.header.kind==Kind::Close) {
+            if(loader) loader->unload();
             request.header.kind=Kind::Closed;
             return send(stream,request,deadline(),err);
+        } else if(request.header.kind==Kind::Load && loader && !weights) {
+            std::atomic<bool> cancel{false},done{false};
+            ExpertLoadReport report;
+            std::string load_error;
+            bool ok=false;
+            std::thread work([&] {
+                try { ok=loader->load(cancel,report,load_error); }
+                catch(const std::exception& e) { report.status=ExpertLoadStatus::Failed; load_error=e.what(); }
+                done.store(true);
+            });
+            bool channel_ok=true;
+            const auto limit=std::chrono::steady_clock::now()+std::chrono::minutes(15);
+            while(!done.load()) {
+                uint8_t byte=0;
+                std::string detail;
+                const bool input=stream.read_exact(&byte,1,std::chrono::steady_clock::now()+std::chrono::milliseconds(50),detail);
+                if(input || detail!="TCP deadline expired" || std::chrono::steady_clock::now()>=limit) {
+                    channel_ok=false; cancel.store(true); stream.shutdown(); break;
+                }
+            }
+            work.join();
+            if(!channel_ok) { err="worker control: load cancelled after disconnect, pipelined input or deadline"; return false; }
+            Frame loaded{{Kind::Loaded,0,session,request.header.ticket},encode_expert_load_report(report)};
+            loaded.header.bytes=(uint32_t)loaded.payload.size();
+            if(!send(stream,loaded,deadline(),err)) return false;
+            if(!ok || report.status!=ExpertLoadStatus::Loaded) { err=load_error.empty()?"worker control: weights refused":load_error; return false; }
+            weights=true;
         } else return reject(stream,request,Error::Message,err);
     }
 }
 bool check_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,
-                           ExpertControlReport& out,std::string& err) {
+                           ExpertControlReport& out,std::string& err,bool load) {
     out={};
     Session session{};
     std::random_device random;
@@ -68,6 +100,21 @@ bool check_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     if (reply.payload!=encoded) { err="worker control: welcome identity mismatch"; return false; }
     ExpertControlReport report;
     uint64_t ticket=0;
+    if(load) {
+        Frame request{{Kind::Load,0,session,++ticket},{}};
+        if(!send(stream,request,deadline(),err) || !receive(stream,reply,std::chrono::steady_clock::now()+std::chrono::minutes(15),err)) return false;
+        if(reply.header.session!=session || reply.header.ticket!=ticket || reply.header.kind!=Kind::Loaded) {
+            err="worker control: foreign or invalid load reply"; return false;
+        }
+        if(!decode_expert_load_report(reply.payload,report.load,err)) return false;
+        out.load=report.load;
+        if(report.load.status!=ExpertLoadStatus::Loaded) { err="worker control: worker refused resident loading"; return false; }
+        uint64_t count=0;
+        for(const auto& pool:report.load.pools) count+=pool.experts;
+        if(report.load.source_bytes!=identity.expert_bytes || count!=identity.expert_count) {
+            err="worker control: loaded bytes or expert count disagree with identity"; return false;
+        }
+    }
     for (uint32_t size : {0u,1u,131072u,1048576u,kMaxPayload}) {
         Frame ping{{Kind::Ping,size,session,++ticket},std::vector<uint8_t>(size)};
         for (uint32_t i=0;i<size;++i) ping.payload[i]=(uint8_t)(i*131u+ticket);

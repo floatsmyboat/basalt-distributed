@@ -131,6 +131,13 @@ def main():
         finish(child, 0)
 
         child, port = start()
+        checked = subprocess.run([engine, "worker-check", "--connect", f"127.0.0.1:{port}", *options, "--load"],
+                                 capture_output=True, text=True, env=environment, timeout=15)
+        assert checked.returncode == 2 and "refused resident loading" in checked.stderr
+        assert json.loads(checked.stdout)["load"]["status"] == 2
+        finish(child, 2)
+
+        child, port = start()
         with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
             frame = HEADER.pack(b"BASALTX1", 1, 1, len(identity), SESSION, 0) + identity
             for byte in frame:
@@ -166,6 +173,26 @@ def main():
                     send(sock, 3, ticket=1, session=bytes(reversed(SESSION)) if mode == "foreign-session" else SESSION)
                     assert receive(sock)[0] == 7
             finish(child, 2)
+
+        child, port = start()
+        original_meta = source.read("meta")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                hello(sock)
+                changed_meta = original_meta.replace(b'"name":', b'"nAme":', 1)
+                assert changed_meta != original_meta
+                with pack.open("r+b") as f:
+                    f.seek(source.section("meta")[0])
+                    f.write(changed_meta)
+                send(sock, 8, ticket=1)
+                kind, payload, session, ticket = receive(sock)
+                assert kind == 9 and session == SESSION and ticket == 1
+                assert struct.unpack_from("<I", payload)[0] == 2
+            finish(child, 2)
+        finally:
+            with pack.open("r+b") as f:
+                f.seek(source.section("meta")[0])
+                f.write(original_meta)
 
         changed = copy.deepcopy(resources)
         changed["hosts"][1]["ram"]["available"] = changed["hosts"][1]["ram"]["reserved"]

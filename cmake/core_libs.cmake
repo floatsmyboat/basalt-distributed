@@ -16,7 +16,7 @@ add_library(digest STATIC src/core/sha256.cpp)
 target_include_directories(digest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(digest PUBLIC warnings)
 add_library(expert_transport STATIC src/core/expert_wire.cpp src/core/expert_resources.cpp
-    src/core/expert_identity.cpp src/core/expert_connection.cpp)
+    src/core/expert_identity.cpp src/core/expert_connection.cpp src/core/expert_load_plan.cpp src/core/expert_load_wire.cpp)
 target_include_directories(expert_transport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(expert_transport PUBLIC digest expert_placement model_file platform warnings)
 
@@ -30,7 +30,7 @@ endif()
 
 # ---- core (GPU runtime) ---------------------------------------------
 add_library(core STATIC src/core/device.cu src/core/pinned.cu src/core/region_copy.cu src/core/ram_load.cpp src/core/ram_table.cpp src/core/vmm.cpp src/core/kv_reservoir.cpp src/core/elastic_array.cpp src/core/pooled_kv.cpp src/core/file_reads.cpp src/core/graph.cpp src/core/weights.cpp src/core/loader.cpp
-                             src/core/host_plan.cpp src/core/checkpoint_transfer.cpp src/core/host_range_lock.cpp src/core/staged_copy.cpp src/core/prompt_stage.cpp src/core/card_link.cpp)
+                             src/core/host_plan.cpp src/core/checkpoint_transfer.cpp src/core/host_range_lock.cpp src/core/staged_copy.cpp src/core/prompt_stage.cpp src/core/card_link.cpp src/core/expert_store.cpp)
 target_include_directories(core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # The selected runtime is PUBLIC because graph.cpp is a HOST translation unit that calls cudaGraphLaunch and
 # cudaEventQuery: the .cu sources get cudart through the CUDA language rules, a .cpp does not, and the

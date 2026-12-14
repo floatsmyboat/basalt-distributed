@@ -50,7 +50,8 @@ bool read_expert_catalog(const std::string& path, core::ExpertCatalog& out, std:
             }
             intervals.emplace_back(e.offset, e.offset + e.blob_bytes * (uint64_t) g.n_expert);
             for (int expert = 0; expert < g.n_expert; ++expert)
-                catalog.experts.push_back({{set, (uint32_t) layer, (uint32_t) expert}, e.blob_bytes});
+                catalog.experts.push_back({{set, (uint32_t) layer, (uint32_t) expert}, e.blob_bytes,
+                    range.offset + e.offset + (uint64_t) expert * e.blob_bytes});
         }
         std::sort(intervals.begin(), intervals.end());
         for (size_t i = 1; i < intervals.size(); ++i) {

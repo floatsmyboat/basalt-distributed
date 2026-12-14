@@ -23,8 +23,10 @@ bool valid(const Header& h, std::string& err) {
             return h.ticket == 0 && h.bytes == kIdentityBytes ? true : fail("invalid handshake envelope");
         case Kind::Ping: case Kind::Pong:
             return h.ticket != 0 ? true : fail("missing control ticket");
-        case Kind::Close: case Kind::Closed:
+        case Kind::Close: case Kind::Closed: case Kind::Load:
             return h.ticket != 0 && h.bytes == 0 ? true : fail("invalid close envelope");
+        case Kind::Loaded:
+            return h.ticket != 0 && h.bytes>=40 && h.bytes<=40+65*56 && (h.bytes-40)%56==0 ? true : fail("invalid load report envelope");
         case Kind::Error:
             return h.bytes == 4 ? true : fail("invalid error envelope");
     }

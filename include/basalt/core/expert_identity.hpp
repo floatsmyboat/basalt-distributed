@@ -11,6 +11,6 @@ struct ExpertWorkerIdentity {
 /// Plans main experts only. Does not allocate weights, reserve resources or verify full weight payload hashes.
 bool expert_worker_identity(const ModelFile& file, const ExpertCatalog& catalog,
                              const std::vector<ExpertHostBudget>& hosts, uint32_t host,
-                             ExpertWorkerIdentity& out, std::string& err);
+                             ExpertWorkerIdentity& out, std::string& err, ExpertPlacement* placement = nullptr);
 std::vector<uint8_t> encode_expert_identity(const ExpertWorkerIdentity& identity);
 }
