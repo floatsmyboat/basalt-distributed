@@ -62,8 +62,8 @@ public:
     /// pack. The window cap spends the free memory after it, and the expert tier's reserve keeps the card's share of it.
     uint64_t footprint_bytes() const { return footprint_; }
     const std::string& path() const { return path_; }
-    /// The open file descriptor for reading tensors that stay on disk (token_embd.weight).
-    int read_fd() const { return read_fd_; }
+    /// Packed embedding row, resident on the coordinator after cluster admission.
+    bool read_embedding_row(int32_t token, uint64_t row_bytes, void* out, std::string& err) const;
     /// The tier the routed experts live in: pinned RAM places read from the pack's experts section, their rows computed
     /// by the CPU pool. Null until the start's plan opens it (plan() does, so a session always finds one).
     core::ExpertTier* tier() const { return tier_.get(); }
@@ -123,12 +123,13 @@ private:
     std::map<std::string, DevTensor> dev_;
     std::string path_;
     int device_ = 0;
-    int read_fd_ = -1;   ///< kept open for the loader's reads of the dense tensors
+    int read_fd_ = -1;   ///< pack reads during loading and the local path's embedding rows
     model::LoadRequest req_;   ///< the cards, the tier's flags and the session count the start asked for
     uint64_t cache_bytes_ = 0;  ///< one session's caches, which the tier leaves room for beside its places
     uint64_t footprint_ = 0;    ///< what the forward pass holds on the card outside a window, this pack's measure
     std::shared_ptr<core::ExpertTier> tier_;
     std::unique_ptr<core::ExpertCluster> cluster_;
+    std::vector<uint8_t> embeddings_;
     std::shared_ptr<core::ExpertTier> draft_tier_;   ///< the drafter block's own, null when it cannot run
     float* h_rows_ = nullptr;   ///< pinned: the CPU pool's expert rows, kExpertRows x n_used x n_embd
     float* h_rows_dev_ = nullptr;   ///< the same, as the card reads them

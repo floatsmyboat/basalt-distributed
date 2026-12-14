@@ -90,8 +90,7 @@ bool GlmModel::load(const std::string& path, core::LoadPlan& plan, std::string& 
         return false;
     }
 
-    // dense tensors to the device; the token embedding stays in the file (read per token), the experts land through the
-    // tier path with the session layer
+    // Dense tensors go to the device; embeddings are read on the host and routed experts use the session's backend.
     uint64_t total = 0;
     const int dense_file = plan.file_fd(read_fd_);
     for (const auto& [name, t] : pack_.tensors) {

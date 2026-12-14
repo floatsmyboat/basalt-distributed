@@ -554,6 +554,7 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
                             cudaMemcpyHostToDevice, session_.stream()), "cache lengths", err))
         return false;
 
+    core::progress_at("glm5next embedding",0,pos);
     if (!embed(tokens, n_tokens, s->normed, err)) return false;
     // The embedding seeds every stream, so the head of layer 0 (stream 0 of the row) sees the embedding itself. The
     // streams are [T][4][E], so each stream i is one strided copy of the [T][E] embedding.

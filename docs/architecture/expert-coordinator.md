@@ -24,8 +24,13 @@ GPUs appear once in the cluster view. Paths are UTF-8; the resources path is rel
 Start the existing `basalt worker` command on each host with the same model and resource snapshot.
 The coordinator's primary GPU needs its own weight/cache/scratch capacity; exclude that GPU from expert
 capacity in the snapshot. Workers independently enforce live admission and retain their reserves.
+The coordinator retains packed token embeddings in host RAM after the workers load, with live checks
+that preserve its configured RAM reserve. Rows use the same host dequantization as the local file path.
+An admitted distributed request reads no model weights from storage; storage is needed during startup.
 The coordinator allocates its requested context's caches, constructs the forward pass and reserves a
 bounded window before startup succeeds. Wider prompts also pass the existing live window admission.
+The shared serving loop reserves eight slots within the configured context; its usable prompt/output
+budget is the configured count minus eight.
 
 The coordinator binds pack, metadata, catalog and ownership identities before loading workers concurrently.
 Each worker has one connection and I/O thread. A complete block of at most eight tokens/eight picks is
@@ -50,6 +55,8 @@ Tests cover concurrent hosts, exact scatter, invalid inputs, identity/load/compu
 failure, clean release and a peer load longer than the idle budget. Complete-model CPU and GPU fixtures
 compare logits and greedy tokens with the local engine at fixed placement. Real-model quality, full-length
 context acceptance and serving throughput require separate run evidence.
+The residency fixture truncates only a private tiny model after READY and requires successful CPU/GPU
+serving with unchanged greedy tokens. Direct-driver fixtures separately compare all logits bitwise.
 
 The [cluster metrics](cluster-metrics.md) stream reports worker hardware and execution counters during
 loading, prefill, decode and idle. Completed distributed reductions beat the request watchdog; telemetry
