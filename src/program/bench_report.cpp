@@ -374,6 +374,10 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
                 j.key("wall_tok_s"); j.num(prefill_wall_ts(r.d));
                 j.key("engine_tok_s"); j.num(prefill_engine_ts(r.d));
             } else {
+                j.key("prompt_tokens"); j.integer(r.d.prompt);
+                j.key("prompt_ms"); j.num(r.d.prompt_ms);
+                j.key("first_token_s"); j.num(r.d.first_token_s);
+                j.key("wall_s"); j.num(r.d.wall_s);
                 j.key("tok_s"); j.num(tok_s(r.d));
                 j.key("tokens"); j.integer(r.d.generated);
                 j.key("decode_ms"); j.num(r.d.decode_ms);
