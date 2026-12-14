@@ -149,26 +149,12 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
         // one q8_1 activation per token of the block, for every expert the card computes
         kernels::native_quantize_q8_1(normed + (size_t) t0 * E, x_q8_, E, nt, session_.stream());
         // the block's distinct picks, and which of its rows each one covers
-        int32_t uniq[kMaxSumRows];
-        int uidx[kMaxSumRows];   // [t * K + k] -> index into uniq
-        core::ExpertTier::Use use[kMaxSumRows];
-        int nu = 0;
-        for (int t = 0; t < nt; ++t)
-            for (int k = 0; k < K; ++k) {
-                const int32_t e = h_ids_[(size_t) (t0 + t) * K + k];
-                int u = 0;
-                while (u < nu && uniq[u] != e) ++u;
-                if (u == nu) {
-                    uniq[nu] = e;
-                    use[nu] = core::ExpertTier::Use{};
-                    ++nu;
-                }
-                uidx[t * K + k] = u;
-                core::ExpertTier::Use& us = use[u];
-                us.tok[us.nt] = t;
-                us.row[us.nt] = t * K + k;   // the same row index in the pool's block, the card's, and the sum's
-                ++us.nt;
-            }
+        core::ExpertBatch<core::ExpertTier::kMaxWindow, kMaxExpertsPerToken> batch;
+        if (!batch.group(h_ids_ + (size_t) t0 * K, nt, K, geo_.n_expert, err)) return false;
+        const int32_t* uniq = batch.experts.data();
+        const int* uidx = batch.row_expert.data();
+        const core::ExpertTier::Use* use = batch.uses.data();
+        const int nu = batch.n_unique;
         core::ExpertTier::Lookup lk;
         if (!tier->lookup(tlayer, uniq, nu, lk, err)) return false;
         const int n_fetched = tier->fetch(tlayer, lk, use);   // the pinned misses the card's link copies in

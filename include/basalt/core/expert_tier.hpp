@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/expert_batch.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/loader.hpp"
@@ -183,11 +184,7 @@ public:
     };
 
     /// The window rows that use one looked-up expert: row i of token tok[i] is `row[i]` of the output rows.
-    struct Use {
-        int nt = 0;
-        int tok[kMaxWindow] = {};
-        int row[kMaxWindow] = {};
-    };
+    using Use = ExpertUse<kMaxWindow>;
 
     /// Which of a wide window's missed experts go over the bus (a row-aware split, model-independent). Missed expert i has
     /// `rows[i]` window rows; `copyable[i]` says its blob can be copied (pinned). The pool takes about as long for a missed
