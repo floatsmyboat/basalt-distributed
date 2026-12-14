@@ -25,6 +25,7 @@
 #include "basalt/program/grammar/tool_form.hpp"
 #include "basalt/program/options.hpp"
 #include "models/glm5next/meta.hpp"
+#include "models/glm5next/expert_catalog.hpp"
 #include "models/glm5next/model.hpp"
 
 #include <cstdlib>
@@ -44,6 +45,12 @@ public:
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
 
     model::ModelDesc describe(const GgufFile& g) const override { return describe_meta(g); }
+
+    model::Result expert_catalog(const std::string& path, core::ExpertCatalog& out) const override {
+        std::string err;
+        if (!read_expert_catalog(path, out, err)) return {model::Status::Error, err};
+        return {};
+    }
 
     std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<GlmModel>(); }
 

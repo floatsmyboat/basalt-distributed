@@ -21,6 +21,8 @@ void usage() {
                  "    folder whose free disk space it reports when no model file is named\n"
                  "basalt --version\n"
                  "    prints the engine version\n"
+                 "basalt plan-experts --model FILE.basalt --resources FILE.json\n"
+                 "    metadata-only diagnostic: writes main-expert ownership and per-host capacity as JSON; no inference\n"
                  "basalt config check FILE [--json] [--python PY]\n"
                  "    reads a --config file as the server does, without starting it, and names every setting the server\n"
                  "    would refuse (an unknown key, a value that is not valid, an engine flag the binary lacks).  The exit\n"

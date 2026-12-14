@@ -38,6 +38,7 @@ class ConversationSegmentPool;
 struct ConversationKvSource;
 class ConversationKvRead;
 struct Json;
+struct ExpertCatalog;
 class LoadPlan;
 class ModelFile;
 }
@@ -571,6 +572,10 @@ public:
     virtual std::string validate(const GgufFile& meta) const = 0;
     /// Geometry from the file's metadata.
     virtual ModelDesc describe(const GgufFile& meta) const = 0;
+    /// Metadata-only expert inventory for capacity planning; does not load weights or create a device context.
+    virtual Result expert_catalog(const std::string&, core::ExpertCatalog&) const {
+        return {Status::NotImplemented, "this architecture has no expert inventory"};
+    }
     /// The model a start runs, before its plan; null for a model with its own start (run()).
     virtual std::unique_ptr<LoadedModel> make_model() const { return nullptr; }
     /// The start: the model's plan, the bytes it queued announced as the start's total and placed in one pass, its attach;
