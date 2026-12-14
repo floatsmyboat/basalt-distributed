@@ -2,6 +2,25 @@
 # Included from the top-level CMakeLists.txt at its place in the order.
 
 # working-set lock of a host region (CPU only).
+add_executable(platform_tcp_test tests/platform/tcp_test.cpp)
+target_link_libraries(platform_tcp_test PRIVATE platform Threads::Threads)
+basalt_embed_manifest(platform_tcp_test)
+basalt_cpu_test(NAME platform_tcp_test COMMAND platform_tcp_test)
+set_tests_properties(platform_tcp_test PROPERTIES TIMEOUT 15)
+add_executable(sha256_test tests/core/sha256_test.cpp)
+target_link_libraries(sha256_test PRIVATE digest)
+basalt_embed_manifest(sha256_test)
+basalt_cpu_test(NAME sha256_test COMMAND sha256_test)
+add_executable(expert_wire_test tests/core/expert_wire_test.cpp)
+target_link_libraries(expert_wire_test PRIVATE expert_transport)
+basalt_embed_manifest(expert_wire_test)
+basalt_cpu_test(NAME expert_wire_test COMMAND expert_wire_test)
+add_executable(expert_connection_test tests/core/expert_connection_test.cpp)
+target_link_libraries(expert_connection_test PRIVATE expert_transport Threads::Threads)
+basalt_embed_manifest(expert_connection_test)
+basalt_cpu_test(NAME expert_connection_test COMMAND expert_connection_test)
+set_tests_properties(expert_connection_test PROPERTIES TIMEOUT 30)
+
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp
   tests/platform/memory_thp_test.cpp)

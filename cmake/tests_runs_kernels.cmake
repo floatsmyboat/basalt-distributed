@@ -289,10 +289,17 @@ foreach(_cand IN LISTS _iq_candidates)
 endforeach()
 if(NOT _iq_python STREQUAL "")
   if(BASALT_MODEL_GLM5NEXT)
+    # The native engine needs cuBLAS runtime DLLs that the hosted Windows CPU runner lacks.
+    if(NOT WIN32)
     basalt_cpu_test(NAME expert_plan_cli
       COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/expert_plan_test.py
               --engine $<TARGET_FILE:basalt>)
     set_tests_properties(expert_plan_cli PROPERTIES TIMEOUT 150)
+    basalt_cpu_test(NAME worker_control_cli
+      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/worker_control_test.py
+              --engine $<TARGET_FILE:basalt>)
+    set_tests_properties(worker_control_cli PROPERTIES TIMEOUT 90)
+    endif()
     basalt_gpu_test(NAME glm5next_peer_start
       COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_expert_start_test.py
               --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})

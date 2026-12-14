@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "basalt/core/sha256.hpp"
 
 namespace basalt::core {
 
@@ -23,6 +24,7 @@ struct ExpertBlob {
 /// File-derived sizes, without device pointers or mapped weight storage.
 struct ExpertCatalog {
     std::vector<ExpertBlob> experts;
+    Sha256Digest layout_identity{}; ///< Adapter's digest of the actual packed layouts, including their formats.
 };
 
 /// Available bytes are a snapshot; reserves include non-expert weights, KV, scratch, staging and safety headroom.

@@ -64,6 +64,15 @@ bool read_expert_catalog(const std::string& path, core::ExpertCatalog& out, std:
     if (!add(core::ExpertSet::Main, pack.experts, pack.experts_range, g.leading_dense, g.n_model_layers())) return false;
     if (!pack.mtp_experts_range.empty() &&
         !add(core::ExpertSet::Draft, pack.mtp_experts, pack.mtp_experts_range, g.n_model_layers(), g.n_layers)) return false;
+    std::vector<uint8_t> layouts;
+    for (const char* name : {"experts.layout", "mtp/experts.layout"}) {
+        std::vector<uint8_t> bytes;
+        if (pack.file.find(name) && !pack.file.read(name, bytes, err)) return false;
+        const uint64_t size = bytes.size();
+        for (int i = 0; i < 8; ++i) layouts.push_back((uint8_t) (size >> (8*i)));
+        layouts.insert(layouts.end(), bytes.begin(), bytes.end());
+    }
+    catalog.layout_identity = core::sha256(layouts.data(), layouts.size());
     out = std::move(catalog);
     return true;
 }

@@ -36,6 +36,7 @@ add_executable(basalt src/program/generate.cpp
                        src/program/cli/serve.cpp
                        src/program/cli/startup.cpp
                        src/program/cli/expert_plan.cpp
+                       src/program/cli/worker.cpp
                        src/program/cli/gpu.cpp)
 basalt_ship_to_bin(basalt)
 # the executable links cuBLAS, whose runtime DLL the hosted Windows runner lacks (only the development files are installed),
