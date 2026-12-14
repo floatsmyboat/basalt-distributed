@@ -1,4 +1,4 @@
-"""A fresh two-card session must join peer rows under lazy CUDA module loading."""
+"""Fresh GLM sessions consume host or peer expert rows under lazy CUDA module loading."""
 import argparse
 import ctypes
 import ctypes.util
@@ -33,35 +33,48 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", required=True)
     parser.add_argument("--capability", type=int, default=120)
+    parser.add_argument("--mode", choices=("peer", "host"), default="peer")
     args = parser.parse_args()
     try:
         cards = devices(args.capability)
     except OSError:
         cards = []
-    if len(cards) < 2:
-        print("SKIP: two cards of the build's compute capability are required")
+    required = 2 if args.mode == "peer" else 1
+    if len(cards) < required:
+        print(f"SKIP: {required} card(s) of the build's compute capability are required")
         return 77
 
     source = Path(__file__).resolve().parents[2]
     engine = str(Path(args.engine).resolve())
     environment = dict(os.environ, CUDA_MODULE_LOADING="LAZY")
-    with tempfile.TemporaryDirectory(prefix="basalt-glm-peer-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="basalt-glm-experts-") as tmp:
         root = Path(tmp)
         pack, trace = root / "tiny.basalt", root / "reference.trace"
         subprocess.run([sys.executable, str(source / "tools/convert/glm5next_tiny_pack.py"), str(pack)],
                        check=True, timeout=60)
-        command = [engine, "--model", str(pack), "--gpu", f"{cards[0]},{cards[1]}", "--gpu-mode", "peer",
-                   "--diag-tier-vram", "8", "--diag-tier-frozen", "--max-context", "64", "--max-new", "32",
+        command = [engine, "--model", str(pack), "--diag-tier-frozen", "--max-context", "64", "--max-new", "32",
                    "--spec", "0", "--tokens", "0,1,2", "--diag-gpu-check"]
-        for extra in (["--diag-gpu-trace", str(trace)], ["--diag-gpu-ref", str(trace)]):
+        if args.mode == "peer":
+            command += ["--gpu", f"{cards[0]},{cards[1]}", "--gpu-mode", "peer", "--diag-tier-vram", "8"]
+            placements = ([], [])
+        else:
+            command += ["--gpu", str(cards[0]), "--diag-tier-vram", "0"]
+            placements = (["--diag-tier-ram", "0"], ["--diag-tier-ram", "32"])
+        for placement, extra in zip(placements, (["--diag-gpu-trace", str(trace)], ["--diag-gpu-ref", str(trace)])):
+            extra = placement + extra
             result = subprocess.run(command + extra, env=environment, capture_output=True, text=True, timeout=30)
             print(result.stdout, end="")
             print(result.stderr, end="", file=sys.stderr)
             if result.returncode:
-                raise RuntimeError(f"peer session exited with {result.returncode}")
-            share = re.search(r"TIER final:.*?([0-9.]+)% second card", result.stderr)
-            if share is None or float(share.group(1)) <= 0:
-                raise RuntimeError("the second card computed no expert rows")
+                raise RuntimeError(f"{args.mode} session exited with {result.returncode}")
+            if args.mode == "peer":
+                share = re.search(r"TIER final:.*?([0-9.]+)% second card", result.stderr)
+                if share is None or float(share.group(1)) <= 0:
+                    raise RuntimeError("the second card computed no expert rows")
+            else:
+                share = re.search(r"TIER final:.*?([0-9.]+)% CPU", result.stderr)
+                if share is None or float(share.group(1)) != 100:
+                    raise RuntimeError("the host did not compute every expert row")
     return 0
 
 

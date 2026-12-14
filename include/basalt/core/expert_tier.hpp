@@ -59,6 +59,8 @@ struct ExpertTierSpec {
     std::string area;   ///< log area, "basalt <model>"
     std::string name;   ///< the model's name in refusals
     int n_layers = 0, n_expert = 0, top_k = 0;
+    /// Minimum main-card copies per layer (-1: top_k); 0 when the model consumes host expert rows directly.
+    int min_copy_slots = -1;
     int n_embd = 0;     ///< width of an expert's input (the layer's input, or the latent a model projects it to)
     int n_ff = 0;       ///< width of an expert's hidden layer
     std::vector<Layer> layers;
@@ -209,9 +211,8 @@ public:
         uint64_t beside_homes = 0; ///< beside homes and the copies next to them, where a short prompt's workspaces fit
         uint64_t modules = 0;      ///< ... until a first token has loaded the kernel modules
     };
-    /// The free device memory open() needs on the main card for its least placement: a copy for each of a token's routed
-    /// experts in every layer beside `reserve.copies` and the VRAM reserve (more room never opens fewer). What a KV floor held
-    /// before the tier opens leaves it (core::kv_floor_room).
+    /// The free device memory open() needs for the model's minimum copy slots beside `reserve.copies` and the VRAM reserve.
+    /// What a KV floor held before the tier opens leaves it (core::kv_floor_room).
     static uint64_t least_free(const ExpertTierSpec& spec, const Reserve& reserve);
     /// Sizes the tiers and queues their experts' reads in `reads` (the start's one pass places them). `h_rows`: the mapped
     /// rows a second card shares with the CPU pool.

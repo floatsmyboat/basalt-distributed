@@ -20,6 +20,7 @@
 #include "models/glm5next/session.hpp"
 
 #include "basalt/core/loader.hpp"
+#include "basalt/core/expert_tier.hpp"
 #include "basalt/kernels/sampler.hpp"
 
 #include <cuda_runtime.h>
@@ -477,7 +478,7 @@ int main() {
         basalt::core::LoadPlan split_reads;
         std::vector<std::unique_ptr<basalt::model::ModelSession>> split_sessions;
         basalt::model::LoadRequest split_req = req;
-        split_req.diag_tier_vram = model.geo().n_used;   // the fewest slots the tier accepts; the rest live in RAM
+        split_req.diag_tier_vram = model.geo().n_used;   // one token's picks on the card; the rest live in RAM
         const auto sr = split_model.plan(split_req, split_reads, split_sessions);
         check(sr.ok(), "a start with a capped card plans");
         if (!sr.ok()) std::printf("  capped plan: %s\n", sr.message.c_str());
@@ -743,11 +744,12 @@ int main() {
             std::vector<std::unique_ptr<basalt::model::ModelSession>> pss;
             basalt::model::LoadRequest lr;
             lr.paths = {path};
-            if (diag_vram > 0) lr.diag_tier_vram = diag_vram;
+            if (diag_vram >= 0) lr.diag_tier_vram = diag_vram;
             std::string perr;
             if (!pm.plan(lr, pplan, pss).ok() || !basalt::core::Loader{}.run(pplan, perr) ||
                 !pm.attach(lr, pss).ok() || pss.empty())
                 return false;
+            if (diag_vram == 0 && (!pm.tier() || pm.tier()->slots() != 0)) return false;
             auto* ps = static_cast<basalt::models::glm5next::GlmSession*>(pss[0].get());
             basalt::model::PrefillRequest pre;
             pre.tokens = ptoks.data();
@@ -775,14 +777,30 @@ int main() {
         };
 
         std::vector<float> st_vram, st_mix, rg_vram, rg_mix, rg_vram2, rg_mix2, unused;
+        std::vector<float> st_host, rg_host, rg_host2;
         bool sr1 = false, sr2 = false, sr3 = false, sr4 = false;
         bool cr1 = false, cr2 = false, cr3 = false, cr4 = false;
-        check(run_prompt(0, false, st_vram, unused, sr1, cr1), "PromptMoe staged all-VRAM runs (T=16)");
+        check(run_prompt(-1, false, st_vram, unused, sr1, cr1), "PromptMoe staged all-VRAM runs (T=16)");
         check(run_prompt(8, false, st_mix, unused, sr2, cr2), "PromptMoe staged mixed VRAM/RAM runs (T=16)");
-        check(run_prompt(0, true, rg_vram, rg_vram2, sr3, cr3), "PromptMoe ring all-VRAM runs (2x16)");
+        check(run_prompt(-1, true, rg_vram, rg_vram2, sr3, cr3), "PromptMoe ring all-VRAM runs (2x16)");
         check(run_prompt(8, true, rg_mix, rg_mix2, sr4, cr4), "PromptMoe ring mixed VRAM/RAM runs (2x16)");
         check(!sr1 && !sr2 && cr1 && cr2, "short prompt stays on staged path");
         check(sr3 && sr4 && cr3 && cr4, "long prompt opens ring for chunks and end_prompt closes it");
+        bool sr5 = false, sr6 = false, cr5 = false, cr6 = false;
+        check(run_prompt(0, false, st_host, unused, sr5, cr5), "PromptMoe staged with no device cache runs (T=16)");
+        check(run_prompt(0, true, rg_host, rg_host2, sr6, cr6), "PromptMoe ring with no device cache runs (2x16)");
+        check(!sr5 && cr5 && sr6 && cr6, "an empty device cache preserves prompt ring lifecycle");
+        if (st_host.size() == (size_t) vocab && rg_host.size() == (size_t) vocab &&
+            rg_host2.size() == (size_t) vocab && st_vram.size() == (size_t) vocab &&
+            rg_vram.size() == (size_t) vocab && rg_vram2.size() == (size_t) vocab) {
+            check(all_finite(st_host) && all_finite(rg_host) && all_finite(rg_host2),
+                  "prompt logits with no device cache are finite");
+            check(std::memcmp(st_host.data(), st_vram.data(), (size_t) vocab * sizeof(float)) == 0,
+                  "staged prompt logits do not depend on device cache capacity");
+            check(std::memcmp(rg_host.data(), rg_vram.data(), (size_t) vocab * sizeof(float)) == 0 &&
+                      std::memcmp(rg_host2.data(), rg_vram2.data(), (size_t) vocab * sizeof(float)) == 0,
+                  "both prompt ring chunks are bitwise unchanged with no device cache");
+        }
         if (st_vram.size() == (size_t) vocab && st_mix.size() == (size_t) vocab &&
             rg_vram.size() == (size_t) vocab && rg_mix.size() == (size_t) vocab) {
             check(all_finite(st_vram) && all_finite(st_mix) && all_finite(rg_vram) && all_finite(rg_mix) &&

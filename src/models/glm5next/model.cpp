@@ -323,6 +323,7 @@ core::ExpertTierSpec GlmModel::tier_spec() const {
     s.n_layers = g.n_model_layers();   // the drafter's block is not a model layer, and its experts are a separate tier
     s.n_expert = g.n_expert;
     s.top_k = g.n_used;
+    s.min_copy_slots = 0;   // the sum reads CPU and peer rows without staging their weights on the main card
     s.n_embd = g.n_embd;
     s.n_ff = g.n_ff_exp;
     // positional: the tier reads layers[layer], so a layer the layout does not list still gets its row (and the tier

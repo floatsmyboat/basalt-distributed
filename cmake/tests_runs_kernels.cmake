@@ -290,9 +290,13 @@ endforeach()
 if(NOT _iq_python STREQUAL "")
   if(BASALT_MODEL_GLM5NEXT)
     basalt_gpu_test(NAME glm5next_peer_start
-      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_peer_start_test.py
+      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_expert_start_test.py
               --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})
     set_tests_properties(glm5next_peer_start PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+    basalt_gpu_test(NAME glm5next_host_experts
+      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_expert_start_test.py
+              --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC} --mode host)
+    set_tests_properties(glm5next_host_experts PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
   endif()
   basalt_cpu_test(NAME iq_parity_fixtures
            COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tools/iq_fixture.py

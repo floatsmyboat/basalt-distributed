@@ -106,6 +106,71 @@ int main() {
     CHECK(fd >= 0);
     if (fd < 0) return 1;
 
+    // Direct host-row consumers can leave the device cache empty; other models retain the routed-copy floor.
+    {
+        core::ExpertTierSpec spec;
+        spec.area = "basalt test";
+        spec.name = "test";
+        spec.n_layers = kLayers;
+        spec.n_expert = kExperts;
+        spec.top_k = 8;
+        spec.n_embd = kDim;
+        spec.n_ff = kDim;
+        for (int l = 0; l < kLayers; ++l)
+            spec.layers.push_back({kQ4K, kQ4K, (uint64_t) l * kExperts * blob, blob, 0.f});
+        spec.path = path;
+        spec.fd = fd;
+        spec.range = core::FileRange(path, 0, data.size());
+        spec.diag_tier_ram = kExperts;
+        spec.diag_tier_vram = 0;
+        core::ExpertTier::Reserve reserve;
+        const uint64_t staged = core::ExpertTier::least_free(spec, reserve);
+        {
+            core::ExpertTier tier(spec);
+            core::LoadPlan plan;
+            std::string err;
+            CHECK(!tier.open(reserve, nullptr, plan, err));
+            CHECK(err.find("floor is 8") != std::string::npos);
+        }
+        spec.min_copy_slots = 0;
+        const uint64_t host = core::ExpertTier::least_free(spec, reserve);
+        CHECK(staged - host == (uint64_t) spec.top_k * kLayers * ((blob + 255) / 256 * 256));
+        {
+            core::ExpertTier tier(spec);
+            core::LoadPlan plan;
+            std::string err;
+            bool ok = tier.open(reserve, nullptr, plan, err);
+            if (ok) {
+                core::Loader loader;
+                ok = loader.run(plan, err) && tier.attach(err);
+            }
+            if (!ok) std::fprintf(stderr, "host rows: %s\n", err.c_str());
+            CHECK(ok);
+            if (ok) {
+                CHECK(tier.slots() == 0);
+                const int32_t ids[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+                core::ExpertTier::Lookup lookup;
+                CHECK(tier.lookup(0, ids, 8, lookup, err));
+                for (int i = 0; i < 8; ++i) {
+                    CHECK(lookup.dev[i] == nullptr && lookup.peer[i] == nullptr);
+                    CHECK(lookup.host[i] != nullptr);
+                    CHECK(std::memcmp(lookup.host[i], data.data() + (size_t) i * blob, blob) == 0);
+                }
+            }
+        }
+        // Removing the copy floor must not admit caches or workspaces larger than the card.
+        {
+            size_t free_b = 0, total_b = 0;
+            CHECK(core::gpu_mem_info(&free_b, &total_b) == cudaSuccess);
+            reserve.copies = (uint64_t) total_b + 1;
+            core::ExpertTier tier(spec);
+            core::LoadPlan plan;
+            std::string err;
+            CHECK(!tier.open(reserve, nullptr, plan, err));
+            CHECK(!err.empty());
+        }
+    }
+
     for (int k : {1, 2, 3}) {
         core::ExpertTierSpec spec;
         spec.area = "basalt test";
