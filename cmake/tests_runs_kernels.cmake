@@ -308,6 +308,10 @@ if(NOT _iq_python STREQUAL "")
       COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/coordinator_test.py
               --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})
     set_tests_properties(glm5next_coordinator PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
+    basalt_gpu_test(NAME glm5next_coordinator_progress
+      COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/coordinator_progress_test.py
+              --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})
+    set_tests_properties(glm5next_coordinator_progress PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
     basalt_gpu_test(NAME glm5next_peer_start
       COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/glm_expert_start_test.py
               --engine $<TARGET_FILE:basalt> --capability ${BASALT_CUDA_CC})

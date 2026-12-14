@@ -5,6 +5,7 @@
 #include "models/glm5next/kernels/expert_sum.hpp"
 #include "basalt/core/expert_cluster.hpp"
 #include "basalt/core/window_sync.hpp"
+#include "basalt/core/progress.hpp"
 #include <algorithm>
 
 namespace basalt::models::glm5next {
@@ -30,6 +31,7 @@ bool GlmForward::cluster_mlp(int layer,const float* normed,int T,float clamp_sha
         weighted_sum_block(pointers,s_->rweights+(size_t)t0*K,nt,K,E,s_->ffn_out+(size_t)t0*E,stream);
         // Drain before either the host result vector or the bounded device row buffer is reused.
         if(!ck(core::window_sync::host_sync(stream),"cluster reduction",err)) return false;
+        core::progress_beat();
     }
     add_shared(T);return true;
 }

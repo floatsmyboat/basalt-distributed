@@ -16,6 +16,7 @@
 #include "basalt/artifact/dequant.hpp"        // the host dequantizers for an embedding row the pack stores packed
 #include "basalt/artifact/gguf_reader.hpp"  // ggml_type_name, for the dense types a pack carries
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"   // add_inplace, the drafter block's residual adds
@@ -572,6 +573,7 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
     float* x = s->streams[0];
     float* other = s->streams[1];
     for (int il = 0, nl = geo_.n_model_layers(); il < nl; ++il) {
+        core::progress_at("glm5next attention",il,pos);
         // --- the attention sublayer: its own mixes first, then the collapse those mixes feed, then the expansion
         // back. Each sublayer collapses with its own hyper-connection's `pre` (the reference's attn_hc / ffn_hc), and
         // the same mix set also carries the post/comb that expand that sublayer's own branch output.
@@ -600,8 +602,10 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
         kernels::hc_mixes(other, ffn, fsc, fbs, n_tokens, hca, s->hc_ws, s->coef_f, session_.stream());
         kernels::hc_pre_rms_norm(other, s->coef_f, kHcCoef, fw, n_tokens, E, geo_.rms_eps, s->cur, s->normed,
                                  session_.stream());
+        core::progress_at("glm5next MLP",il,pos);
         if (!mlp(il, s->normed, n_tokens, err)) return false;
         kernels::hc_post(s->ffn_out, other, s->coef_f, kHcCoef, n_tokens, E, x, session_.stream());
+        core::progress_tick();
         // The block ends where it began: `x` holds the streams its FFN left, and the next block reads `x`. The two
         // hc_posts alternate inside the block - attention reads `x` and writes `other`, the FFN reads `other` and
         // writes `x` - so swapping buffers here would drop this block's FFN out of the residual stream.
