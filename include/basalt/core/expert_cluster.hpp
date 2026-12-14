@@ -7,6 +7,7 @@
 namespace basalt::core {
 struct ExpertWorkerEndpoint { uint32_t host=0; platform::TcpEndpoint endpoint; };
 struct ExpertClusterConfig {
+    uint32_t coordinator_host=0;
     std::vector<ExpertHostBudget> resources;
     std::vector<ExpertWorkerEndpoint> workers;
 };
@@ -19,7 +20,7 @@ class ExpertCluster {
 public:
     ~ExpertCluster();
     static std::unique_ptr<ExpertCluster> connect(const std::vector<ExpertWorkerBinding>&,
-        const ExpertPlacement&,const ExpertCatalog&,std::string& err);
+        const ExpertPlacement&,const ExpertCatalog&,std::string& err,uint32_t coordinator_host=0);
     bool execute(const ExpertComputeRequest& complete, std::vector<float>& rows,std::string& err);
     ExpertClusterStats stats() const;
 private:

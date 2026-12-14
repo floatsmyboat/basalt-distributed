@@ -26,6 +26,7 @@ class Worker:
         self.port = self.listener.getsockname()[1]
         self.stream = None
         self.batches = 0
+        self.samples = 0
         self.error = None
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -67,7 +68,7 @@ class Worker:
             self.stream.settimeout(20)
             while not self.stop.is_set():
                 magic, version, kind, size, session, ticket = HEADER.unpack(self.read(40))
-                assert magic == b"BASALTX1" and version == 1 and size <= 2 << 20
+                assert magic == b"BASALTX1" and version == 2 and size <= 2 << 20
                 payload = self.read(size)
                 if kind == 1:
                     identity = payload
@@ -85,7 +86,16 @@ class Worker:
                     assert len(payload) == 20 + count * 8 + tokens * width * 4
                     rows = [struct.unpack_from("<II", payload, 20 + r * 8)[1] for r in range(count)]
                     self.batches += 1
-                    if self.stop.wait(15 if self.hold else .125):
+                    if self.hold:
+                        host = struct.unpack_from("<I", identity, 128)[0]
+                        for sequence in range(1, 16):
+                            sample = struct.pack("<IIQIIIQQI", 1, host, sequence, 0, 0, 0xffffffff,
+                                                 0xffffffffffffffff, 0xffffffffffffffff, 0)
+                            self.stream.sendall(HEADER.pack(magic, version, 12, len(sample), session, ticket) + sample)
+                            self.samples += 1
+                            if self.stop.wait(1):
+                                return
+                    elif self.stop.wait(.125):
                         return
                     payload = struct.pack("<IIQQQQII", width, count, 125000, 0, 0, 0, count, 0)
                     payload += struct.pack("<" + "I" * count, *rows) + bytes(count * width * 4)
@@ -128,7 +138,7 @@ def main():
             with ExitStack() as stack:
                 workers = [stack.enter_context(Worker(hold)) for _ in range(2)]
                 config = root / "cluster.json"
-                config.write_text(json.dumps({"schema": 1, "resources": str(resource), "workers": [
+                config.write_text(json.dumps({"schema": 2, "coordinator_host": 0, "resources": str(resource), "workers": [
                     {"host": h, "endpoint": f"127.0.0.1:{worker.port}"} for h, worker in enumerate(workers)]}))
                 error_path = root / "engine.log"
                 child = subprocess.Popen([engine, "--model", str(pack), "--gpu", str(cards[0]),
@@ -178,6 +188,7 @@ def main():
                     reader.join(timeout=2)
                     assert sum(w.batches for w in workers) > 0, "no remote batch reached the worker"
                     if hold:
+                        assert sum(w.samples for w in workers) >= 2, "telemetry must not mask a compute stall"
                         assert child.returncode == 70 and "no progress for 3 s" in error_path.read_text(), (
                             child.returncode, "".join(output), error_path.read_text())
                     else:

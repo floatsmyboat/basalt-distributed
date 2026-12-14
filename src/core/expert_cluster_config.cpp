@@ -16,14 +16,17 @@ bool read_expert_cluster(const std::string& path,ExpertClusterConfig& out,std::s
     if(!size || size>(1u<<20)) {err="expert cluster: configuration must be 1 byte to 1 MiB";return false;}
     std::vector<uint8_t> bytes;Json root;
     if(!read_range(file,bytes,err) || !parse_json((const char*)bytes.data(),bytes.size(),root,err)) return false;
-    if(!fields(root,{"schema","resources","workers"}) || root.get("schema")->type!=Json::Type::Int ||
-       root.get("schema")->neg || root.get("schema")->u!=1 || !root.get("resources")->is_string() ||
+    if(!fields(root,{"schema","coordinator_host","resources","workers"}) || root.get("schema")->type!=Json::Type::Int ||
+       root.get("schema")->neg || root.get("schema")->u!=2 ||
+       root.get("coordinator_host")->type!=Json::Type::Int || root.get("coordinator_host")->neg ||
+       root.get("coordinator_host")->u>UINT32_MAX || !root.get("resources")->is_string() ||
        root.get("resources")->s.empty()) {err="expert cluster: invalid schema or configuration fields";return false;}
     const auto& workers=*root.get("workers");
     if(!workers.is_array() || workers.count!=workers.items.size() || workers.items.empty()) {
         err="expert cluster: workers must contain 1 to 64 endpoints";return false;
     }
     ExpertClusterConfig config;std::set<uint32_t> hosts;std::set<std::string> addresses;
+    config.coordinator_host=(uint32_t)root.get("coordinator_host")->u;
     if(!read_expert_resources(root.get("resources")->s,config.resources,err)) return false;
     for(const auto& item:workers.items) {
         if(!fields(item,{"host","endpoint"}) || item.get("host")->type!=Json::Type::Int ||
@@ -42,6 +45,7 @@ bool read_expert_cluster(const std::string& path,ExpertClusterConfig& out,std::s
         err="expert cluster: duplicate resource host";return false;
     }
     if(hosts!=budgets) {err="expert cluster: worker and resource hosts differ";return false;}
+    if(!hosts.count(config.coordinator_host)) {err="expert cluster: coordinator host has no worker";return false;}
     out=std::move(config);return true;
 }
 std::unique_ptr<ExpertCluster> open_expert_cluster(const ModelFile& file,const ExpertCatalog& catalog,
@@ -52,6 +56,6 @@ std::unique_ptr<ExpertCluster> open_expert_cluster(const ModelFile& file,const E
         if(!expert_worker_identity(file,catalog,config.resources,worker.host,binding.identity,err,&placement)) return nullptr;
         bindings.push_back(std::move(binding));
     }
-    return ExpertCluster::connect(bindings,placement,catalog,err);
+    return ExpertCluster::connect(bindings,placement,catalog,err,config.coordinator_host);
 }
 }

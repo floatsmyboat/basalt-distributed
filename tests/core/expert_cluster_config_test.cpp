@@ -22,12 +22,17 @@ int main() {
     check(write(resources,R"({"schema":1,"hosts":[{"host":7,"ram":{"available":1024,"reserved":64},"gpus":[]}]})"),"resources");
     const std::string worker=R"({"host":7,"endpoint":"127.0.0.1:12345"})";
     const auto document=[&](const std::string& workers,const std::string& extra="") {
-        return "{\"schema\":1,\"resources\":"+quoted(resources)+",\"workers\":["+workers+"]"+extra+"}";
+        return "{\"schema\":2,\"coordinator_host\":7,\"resources\":"+quoted(resources)+",\"workers\":["+workers+"]"+extra+"}";
     };
     core::ExpertClusterConfig parsed;std::string err;
     const auto read=[&](const std::string& text) {check(write(config,text),"write configuration");return core::read_expert_cluster(config,parsed,err);};
     check(read(document(worker)) && parsed.workers.size()==1 && parsed.workers[0].host==7 &&
-          parsed.workers[0].endpoint.port==12345 && parsed.resources.size()==1,"valid exact schema");
+          parsed.workers[0].endpoint.port==12345 && parsed.resources.size()==1 && parsed.coordinator_host==7,"valid exact schema");
+    for(const std::string value:{"8","-1","true","4294967296","\"host\""}) {
+        auto text=document(worker);const auto at=text.find("\"coordinator_host\":7");
+        text.replace(at,20,"\"coordinator_host\":"+value);
+        check(!read(text) && parsed.workers.empty(),"invalid coordinator host publishes nothing");
+    }
     for(const auto& text:{document(""),document(worker+","+worker),document(worker,",\"extra\":0"),
         document(R"({"host":8,"endpoint":"127.0.0.1:12345"})"),
         document(R"({"host":-1,"endpoint":"127.0.0.1:12345"})"),

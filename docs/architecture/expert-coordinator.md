@@ -6,11 +6,13 @@ ordered FP32 weighted sum stay on the coordinator GPU. The coordinator opens no 
 holds no duplicate main expert weights. The normal serving loop and local startup remain shared.
 
 The configuration names a [resource snapshot](expert-placement.md) and exactly one numeric IPv4 endpoint
-per resource host. Paths are UTF-8; the resources path is relative to the process working directory.
+per resource host. `coordinator_host` identifies the worker on the coordinator machine, so its physical
+GPUs appear once in the cluster view. Paths are UTF-8; the resources path is relative to the process working directory.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
+  "coordinator_host": 0,
   "resources": "resources.json",
   "workers": [
     {"host": 0, "endpoint": "127.0.0.1:9100"},
@@ -32,7 +34,7 @@ match each request exactly. A complete output matrix is published only after eve
 has succeeded; unselected workers receive no Execute. GLM uploads the returned native rows and uses its
 unchanged sum and shared-expert addition. Both prompt and decode use this bounded native path.
 
-Idle drivers send Ping every five seconds, including while another worker loads or the coordinator starts.
+Idle drivers send Ping every second, including while another worker loads or the coordinator starts.
 This retains the worker's 30-second idle budget. Compute has a 30-second budget and loading 15 minutes.
 Any I/O, identity or computation failure permanently fails the cluster and shuts down all connections.
 Workers cancel cooperatively and drain writers before unloading. No result replay, reconnect or fallback is
@@ -48,3 +50,7 @@ Tests cover concurrent hosts, exact scatter, invalid inputs, identity/load/compu
 failure, clean release and a peer load longer than the idle budget. Complete-model CPU and GPU fixtures
 compare logits and greedy tokens with the local engine at fixed placement. Real-model quality, full-length
 context acceptance and serving throughput require separate run evidence.
+
+The [cluster metrics](cluster-metrics.md) stream reports worker hardware and execution counters during
+loading, prefill, decode and idle. Completed distributed reductions beat the request watchdog; telemetry
+and control traffic never count as inference progress.

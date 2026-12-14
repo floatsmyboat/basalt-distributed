@@ -11,7 +11,7 @@ constexpr uint32_t kMaxPayload = 2u << 20;
 constexpr uint32_t kIdentityBytes = 148;
 constexpr uint64_t kMaxTicket = UINT64_MAX >> 3;
 using Session = std::array<uint8_t, 16>;
-enum class Kind : uint16_t { Hello=1, Welcome, Ping, Pong, Close, Closed, Error, Load, Loaded, Execute, Result };
+enum class Kind : uint16_t { Hello=1, Welcome, Ping, Pong, Close, Closed, Error, Load, Loaded, Execute, Result, Telemetry };
 struct Header {
     Kind kind = Kind::Hello;
     uint32_t bytes = 0;

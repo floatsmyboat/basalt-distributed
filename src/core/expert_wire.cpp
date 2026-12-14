@@ -31,6 +31,8 @@ bool valid(const Header& h, std::string& err) {
             return h.ticket!=0 && h.bytes>=32 && h.bytes%4==0 ? true : fail("invalid execute envelope");
         case Kind::Result:
             return h.ticket!=0 && h.bytes>=56 && h.bytes%4==0 ? true : fail("invalid result envelope");
+        case Kind::Telemetry:
+            return h.ticket!=0 && h.bytes>=48 && h.bytes<=16384 ? true : fail("invalid telemetry envelope");
         case Kind::Error:
             return h.bytes == 4 ? true : fail("invalid error envelope");
     }
@@ -43,14 +45,14 @@ bool encode_header(const Header& h, EncodedHeader& out, std::string& err) {
     out = {};
     if (!valid(h,err)) return false;
     std::memcpy(out.data(),magic,8);
-    put(out.data()+8,1,2); put(out.data()+10,(uint16_t)h.kind,2); put(out.data()+12,h.bytes,4);
+    put(out.data()+8,2,2); put(out.data()+10,(uint16_t)h.kind,2); put(out.data()+12,h.bytes,4);
     std::copy(h.session.begin(),h.session.end(),out.begin()+16);
     put(out.data()+32,h.ticket,8);
     return true;
 }
 bool decode_header(const EncodedHeader& raw, Header& out, std::string& err) {
     out = {};
-    if (std::memcmp(raw.data(),magic,8) || get(raw.data()+8,2)!=1) { err="expert wire: bad magic or version"; return false; }
+    if (std::memcmp(raw.data(),magic,8) || get(raw.data()+8,2)!=2) { err="expert wire: bad magic or version"; return false; }
     Header h;
     h.kind=(Kind)get(raw.data()+10,2); h.bytes=(uint32_t)get(raw.data()+12,4); h.ticket=get(raw.data()+32,8);
     std::copy_n(raw.begin()+16,16,h.session.begin());

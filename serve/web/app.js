@@ -486,8 +486,7 @@ function gpuFoot(g) {
   const sm = g.sm_clock, h2d = g.h2d_gbps, held = g.expert_slots;
   return [num(sm) ? `${fmt(sm)} MHz` : "", num(h2d) ? `${h2d} GB/s` : "", num(held) ? big(held) : ""].filter(Boolean).join(" · ");
 }
-function drawHw(hw, st, hist, eng) {
-  gid = 0;
+function hardwareHtml(hw, st, hist, eng) {
   const G = hw.gpus || [], H = Object.fromEntries((hist.gpus || []).map(x => [x.index, x]));
   const named = Object.fromEntries((st.gpus || []).map(g => [g.index, shortGpu(g.name)]));
   const title = g => `GPU ${g.index} · ${named[g.index] || "GPU"}`;
@@ -509,7 +508,32 @@ function drawHw(hw, st, hist, eng) {
       when(bw, [esc(BTI18N.t('hardware.ramBandwidth')), `${bw} <span class="u">GB/s</span>`]), held ? [esc(BTI18N.t('hardware.expertsInVram')), held, BTI18N.t('hardware.expertsHeldInVram')] : null, [esc(BTI18N.t('hardware.uptime')), esc(uptime())],
       [esc(BTI18N.t('hardware.driver')), st.driver ? `${esc(st.driver)} <span class="u">CUDA ${esc(st.cuda || "-")}</span>` : "-"],
       eng.version ? ["Basalt", `${esc(eng.version)}${commit ? ` <span class="u">${esc(commit)}</span>` : ""}`] : null]);
-  html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`);
+  return `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`;
+}
+function clusterHtml(cluster, eng) {
+  const t = key => BTI18N.t(`cluster.${key}`), s = cluster.summary || {};
+  const summary = `<div class="cluster-summary"><b>${esc(t("title"))}</b> · ${s.fresh_nodes}/${s.total_nodes} ${esc(t("nodes"))} · ${s.fresh_gpus}/${s.total_gpus} GPUs · ${esc(t(s.partial ? "partial" : "fresh"))}`
+    + `<span>${num(s.power_w) ? Math.round(s.power_w) : "-"} W · ${gib(s.vram_used)} / ${gib(s.vram_total)} GiB VRAM</span></div>`;
+  const residency = (cluster.nodes || []).reduce((a, n) => a + (n.pools || []).reduce((v, p) => v + p.bytes, 0), 0);
+  const detail = `<div class="cluster-work"><span>GPU ${esc(BTI18N.t('hardware.meanLoad'))}: ${num(s.mean_gpu_util) ? r0(s.mean_gpu_util) + "%" : "-"}</span><span>CPU: ${num(s.cpu) ? r0(s.cpu) + "%" : "-"}</span>`
+    + `<span>${esc(t("weights"))}: ${gib(residency)} GiB</span></div>`;
+  const nodes = (cluster.nodes || []).map(n => {
+    const h = n.hardware || { gpus: [] }, role = n.host === cluster.coordinator_host ? t("coordinatorWorker") : t("worker");
+    const age = num(n.age_s) ? `${n.age_s.toFixed(1)} s` : "-", health = ["fresh", "stale", "offline"].includes(n.health) ? n.health : "offline";
+    const readiness = health === "fresh" ? ` · ${esc(BTI18N.t(n.ready ? 'topbar.ready' : 'ui.loading'))}` : "";
+    const weights = (n.pools || []).reduce((a, p) => a + (p.bytes || 0), 0);
+    const rows = v => num(v) ? v.toFixed(1) : "-", mb = v => num(v) ? (v / 1048576).toFixed(2) : "-";
+    return `<section class="cluster-node ${health}"><h3>${esc(t("node"))} ${n.host} · ${esc(role)} <span>${esc(t(health))}${readiness} · ${esc(t("lastSample"))} ${age}</span></h3>`
+      + hardwareHtml(h, { gpus: h.gpus }, n.history || {}, {version: eng.version, commit: eng.commit})
+      + `<div class="cluster-work"><span>${esc(t("weights"))}: ${gib(weights)} GiB</span><span>CPU ${rows(n.cpu_rows_s)} / GPU ${rows(n.gpu_rows_s)} ${esc(t("rowsPerSecond"))}</span>`
+      + `<span>${esc(t("rpcTraffic"))}: ↑ ${mb(n.tx_bytes_s)} / ↓ ${mb(n.rx_bytes_s)} MiB/s</span>`
+      + `<span>${esc(t("rpcTime"))}: ${n.batches ? (n.rpc_us / n.batches / 1000).toFixed(2) : "-"} ms</span></div></section>`;
+  }).join("");
+  return summary + detail + nodes;
+}
+function drawHw(hw, st, hist, eng, cluster) {
+  gid = 0;
+  html($("#p-hw"), cluster ? clusterHtml(cluster, eng) : hardwareHtml(hw, st, hist, eng));
 }
 
 /* ---- the no-model screen saver: a field of basalt column tops seen from above, on its own. A soft band of light crosses it every ~40 s,
@@ -592,12 +616,13 @@ function draw() {
   saver(none);
   drawHero(live, hist, reqs, M.best || {}, slots, total);
   if (!none) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1));
-  drawTabs(live, listed, slots, total, (M.hardware || {}).gpus || []);
+  const cards = M.cluster ? (M.cluster.nodes || []).flatMap(n => (n.hardware || {}).gpus || []) : (M.hardware || {}).gpus || [];
+  drawTabs(live, listed, slots, total, cards);
   // only the open pane is drawn; the others are drawn when opened
   if (tab === "req") drawReq(live, listed, total);
   else if (tab === "stats") drawStats(live, reqs);
   else if (tab === "slots") drawSlots(slots, slots.map(s => tail((hist.slot_tok_s || [])[s.id])), reqs, total);
-  else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
+  else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng, M.cluster);
 }
 
 /* ---- logs: a level class per line, a warning count, the footer ticker, a filter ---- */

@@ -12,7 +12,8 @@ using namespace expert_wire;
 auto deadline() { return std::chrono::steady_clock::now()+std::chrono::seconds(30); }
 enum class Error : uint32_t { Identity=1, Session, Sequence, Message, Execution };
 bool operation(platform::TcpStream& stream,std::chrono::seconds budget,
-               const std::function<void(const std::atomic<bool>&)>& call,std::string& err) {
+               const std::function<void(const std::atomic<bool>&)>& call,std::string& err,
+               const std::function<bool()>& sample) {
     std::atomic<bool> cancel{false};bool done=false;std::mutex mutex;std::condition_variable finished;
     std::exception_ptr failure;
     std::thread work([&] {
@@ -26,6 +27,7 @@ bool operation(platform::TcpStream& stream,std::chrono::seconds budget,
     const auto limit=std::chrono::steady_clock::now()+budget;
     std::unique_lock<std::mutex> lock(mutex);
     while(!done) {
+        if(!sample()) {cancel.store(true);stream.shutdown();return false;}
         bool input=false;std::string detail;
         if(!stream.probe_input(input,detail) || input || std::chrono::steady_clock::now()>=limit) {
             cancel.store(true);stream.shutdown();err="worker control: operation cancelled after disconnect, pipelined input or deadline";return false;
@@ -48,7 +50,7 @@ bool reject(platform::TcpStream& stream,const Frame& request,Error code,std::str
 }
 
 }
-bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,std::string& err,ExpertWeightLoader* loader,ExpertWorkerExecutor* executor) {
+bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity& identity,std::string& err,ExpertWeightLoader* loader,ExpertWorkerExecutor* executor,const ExpertTelemetryProvider& telemetry) {
     struct Cleanup { ExpertWeightLoader* p; ~Cleanup(){if(p) p->unload();} } cleanup{loader};
     Frame request;
     if (!receive(stream,request,deadline(),err)) return false;
@@ -60,11 +62,28 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     if (!send(stream,welcome,deadline(),err)) return false;
     uint64_t previous=0;
     bool weights=false;
+    auto next_sample=std::chrono::steady_clock::now();
+    uint64_t last_sample=0;
+    const auto sample=[&] {
+        const auto now=std::chrono::steady_clock::now();
+        if(!telemetry || now<next_sample) return true;
+        next_sample=now+std::chrono::seconds(1);
+        ExpertTelemetry reading;
+        try {reading=telemetry();} catch(...) {return true;}
+        if(reading.sequence<=last_sample) return true;
+        auto bytes=encode_expert_telemetry(reading);ExpertTelemetry checked;
+        std::string detail;
+        if(reading.host!=identity.host || !decode_expert_telemetry(bytes,checked,detail)) return true;
+        last_sample=reading.sequence;
+        Frame update{{Kind::Telemetry,(uint32_t)bytes.size(),session,request.header.ticket},std::move(bytes)};
+        return send(stream,update,now+std::chrono::seconds(1),err);
+    };
     for (;;) {
         if (!receive(stream,request,deadline(),err)) return false;
         if (request.header.session!=session) return reject(stream,request,Error::Session,err);
         if (!request.header.ticket || request.header.ticket<=previous) return reject(stream,request,Error::Sequence,err);
         previous=request.header.ticket;
+        if(!sample()) return false;
         if (request.header.kind==Kind::Ping) {
             request.header.kind=Kind::Pong;
             if (!send(stream,request,deadline(),err)) return false;
@@ -79,7 +98,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
             if(!operation(stream,std::chrono::minutes(15),[&](const std::atomic<bool>& cancel) {
                 try { ok=loader->load(cancel,report,load_error); }
                 catch(const std::exception& e) { report.status=ExpertLoadStatus::Failed; load_error=e.what(); }
-            },err)) return false;
+            },err,sample)) return false;
             Frame loaded{{Kind::Loaded,0,session,request.header.ticket},encode_expert_load_report(report)};
             loaded.header.bytes=(uint32_t)loaded.payload.size();
             if(!send(stream,loaded,deadline(),err)) return false;
@@ -90,7 +109,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
             if(!decode_expert_compute(request.payload,compute,err)) return reject(stream,request,Error::Message,err);
             std::string detail;bool ok=false;
             try {
-                if(!operation(stream,std::chrono::seconds(30),[&](const std::atomic<bool>& cancel){ok=executor->execute(compute,cancel,result,detail);},err)) return false;
+                if(!operation(stream,std::chrono::seconds(30),[&](const std::atomic<bool>& cancel){ok=executor->execute(compute,cancel,result,detail);},err,sample)) return false;
             } catch(const std::exception& e) {detail=e.what();}
             if(!ok || !validate_expert_result(compute,result,detail)) {
                 reject(stream,request,Error::Execution,err);
@@ -107,9 +126,10 @@ bool check_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     out={};
     if(!requests.empty() && !load) {err="worker control: execution requires a resident load";return false;}
     for(const auto& r:requests) if(!validate_expert_compute(r,err)) return false;
-    ExpertClient client(stream);
-    if(!client.hello(identity,err)) return false;
     ExpertControlReport report;
+    ExpertClient client(stream);
+    client.telemetry=[&](const ExpertTelemetry& sample) {report.telemetry=sample;report.sampled=true;};
+    if(!client.hello(identity,err)) return false;
     if(load && !client.load(report.load,err)) {out.load=report.load;return false;}
     for(const auto& r:requests) {
         ExpertComputeSample sample;sample.request=r;

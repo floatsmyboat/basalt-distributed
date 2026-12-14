@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <sstream>
 
 namespace basalt::core {
 struct ExpertCluster::State {
@@ -18,6 +19,11 @@ struct ExpertCluster::State {
         ExpertComputeRequest request;
         ExpertComputeResult result;
         bool loaded=false,pending=false,done=true;
+        bool sampled=false,busy=false;
+        ExpertTelemetry sample;
+        std::chrono::steady_clock::time_point sampled_at;
+        uint64_t batches=0,cpu_rows=0,gpu_rows=0,rpc_us=0,tx=0,rx=0;
+        uint64_t round_trip_us=0,prepare_us=0,submit_us=0,drain_us=0,cancellations=0,failures=0;
     };
     std::vector<std::unique_ptr<Peer>> peers;
     std::map<ExpertKey,size_t> owners;
@@ -27,60 +33,107 @@ struct ExpertCluster::State {
     bool failed=false,stopping=false,in_flight=false;
     std::string error;
     ExpertClusterStats stats;
+    uint32_t coordinator_host=0;
+    const std::string epoch=std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+
+    void publish() const {
+        std::ostringstream out;const auto now=std::chrono::steady_clock::now();
+        out<<"{\"schema\":1,\"epoch\":\""<<epoch<<"\",\"coordinator_host\":"<<coordinator_host<<",\"nodes\":[";
+        for(size_t i=0;i<peers.size();++i) {
+            const auto& p=*peers[i];
+            const auto age=p.sampled?std::chrono::duration_cast<std::chrono::milliseconds>(now-p.sampled_at).count()+p.sample.age_ms:0;
+            out<<(i?",":"")<<"{\"host\":"<<p.binding.identity.host<<",\"state\":\""
+               <<(failed?"failed":stopping?"stopped":!p.loaded?"loading":p.busy?"busy":"ready")
+               <<"\",\"age_ms\":"<<age<<",\"hardware\":"<<(p.sampled?expert_telemetry_json(p.sample):"null")
+               <<",\"cpu_rows\":"<<p.cpu_rows<<",\"gpu_rows\":"<<p.gpu_rows<<",\"batches\":"<<p.batches
+               <<",\"rpc_us\":"<<p.rpc_us<<",\"tx_bytes\":"<<p.tx<<",\"rx_bytes\":"<<p.rx
+               <<",\"round_trip_us\":"<<p.round_trip_us<<",\"prepare_us\":"<<p.prepare_us
+               <<",\"submit_us\":"<<p.submit_us<<",\"drain_us\":"<<p.drain_us
+               <<",\"failures\":"<<p.failures<<",\"cancellations\":"<<p.cancellations
+               <<",\"queued\":"<<(p.pending?1:0)<<",\"in_flight\":"<<(p.busy?"true":"false")
+               <<",\"ready\":"<<(p.loaded && !failed && !stopping?"true":"false")<<",\"pools\":[";
+            for(size_t j=0;j<p.load.pools.size();++j) {
+                const auto& pool=p.load.pools[j];
+                out<<(j?",":"")<<"{\"gpu\":"<<pool.gpu<<",\"experts\":"<<pool.experts<<",\"bytes\":"<<pool.bytes
+                   <<",\"reserved\":"<<pool.reserved<<"}";
+            }
+            out<<"]}";
+        }
+        out<<"]}";cache_expert_cluster_metrics(out.str());
+    }
 
     void fault(const std::string& detail) {
         // Called with the state lock; connected handles never move or close until every driver joins.
-        if(!failed) {failed=true;error=detail;}
+        if(!failed) {
+            failed=true;error=detail;
+            for(auto& p:peers) if(p->busy || p->pending || !p->loaded) ++p->cancellations;
+        }
         for(auto& peer:peers) peer->stream.shutdown();
+        publish();
         changed.notify_all();
     }
     void run(Peer& peer) noexcept {
         std::string err;
         try {
-            bool ok=peer.client.hello(peer.binding.identity,err) && peer.client.load(peer.load,err);
+            peer.client.telemetry=[&](const ExpertTelemetry& sample) {
+                std::lock_guard<std::mutex> lock(mutex);
+                peer.sample=sample;peer.sampled=true;peer.sampled_at=std::chrono::steady_clock::now();
+                peer.tx=peer.client.tx_bytes();peer.rx=peer.client.rx_bytes();publish();
+            };
+            ExpertLoadReport load;
+            bool ok=peer.client.hello(peer.binding.identity,err) && peer.client.load(load,err);
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if(!ok) fault("expert cluster: worker "+std::to_string(peer.binding.identity.host)+": "+err);
-                else peer.loaded=true;
+                if(!ok) {if(!failed) ++peer.failures;fault("expert cluster: worker "+std::to_string(peer.binding.identity.host)+": "+err);}
+                else {peer.loaded=true;peer.load=std::move(load);publish();}
                 changed.notify_all();
             }
             while(ok) {
                 ExpertComputeRequest request;bool compute=false;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    changed.wait_for(lock,std::chrono::seconds(5),[&]{return failed || stopping || peer.pending;});
+                    changed.wait_for(lock,std::chrono::seconds(1),[&]{return failed || stopping || peer.pending;});
                     if(failed) return;
                     if(stopping) break;
-                    if(peer.pending) {request=std::move(peer.request);peer.pending=false;compute=true;}
+                    if(peer.pending) {request=std::move(peer.request);peer.pending=false;compute=true;peer.busy=true;}
                 }
                 ExpertComputeResult result;
+                const auto started=std::chrono::steady_clock::now();
                 ok=compute?peer.client.execute(request,result,err):peer.client.ping({},err);
+                const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
                 std::lock_guard<std::mutex> lock(mutex);
-                if(!ok) fault("expert cluster: worker "+std::to_string(peer.binding.identity.host)+": "+err);
-                else if(compute) {peer.result=std::move(result);peer.done=true;changed.notify_all();}
+                peer.busy=false;peer.tx=peer.client.tx_bytes();peer.rx=peer.client.rx_bytes();
+                if(!ok) {if(!failed) ++peer.failures;fault("expert cluster: worker "+std::to_string(peer.binding.identity.host)+": "+err);}
+                else if(compute) {
+                    ++peer.batches;peer.cpu_rows+=result.cpu_rows;peer.gpu_rows+=result.gpu_rows;peer.rpc_us+=result.total_us;
+                    peer.prepare_us+=result.prepare_us;peer.submit_us+=result.submit_us;peer.drain_us+=result.drain_us;
+                    peer.round_trip_us+=(uint64_t)elapsed;
+                    peer.result=std::move(result);peer.done=true;changed.notify_all();
+                }
             }
             if(ok && !peer.client.close(err)) {
-                std::lock_guard<std::mutex> lock(mutex);fault("expert cluster: close failed: "+err);
+                std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault("expert cluster: close failed: "+err);
             }
         } catch(const std::exception& e) {
-            std::lock_guard<std::mutex> lock(mutex);fault(std::string("expert cluster: driver exception: ")+e.what());
+            std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault(std::string("expert cluster: driver exception: ")+e.what());
         } catch(...) {
-            std::lock_guard<std::mutex> lock(mutex);fault("expert cluster: unknown driver exception");
+            std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault("expert cluster: unknown driver exception");
         }
     }
 };
 ExpertCluster::ExpertCluster() : state_(std::make_unique<State>()) {}
 ExpertCluster::~ExpertCluster() {
     auto& s=*state_;
-    {std::lock_guard<std::mutex> lock(s.mutex);s.stopping=true;s.changed.notify_all();}
+    {std::lock_guard<std::mutex> lock(s.mutex);s.stopping=true;s.publish();s.changed.notify_all();}
     for(auto& peer:s.peers) if(peer->driver.joinable()) peer->driver.join();
 }
 std::unique_ptr<ExpertCluster> ExpertCluster::connect(const std::vector<ExpertWorkerBinding>& bindings,
-        const ExpertPlacement& placement,const ExpertCatalog& catalog,std::string& err) {
+        const ExpertPlacement& placement,const ExpertCatalog& catalog,std::string& err,uint32_t coordinator_host) {
     if(bindings.empty() || bindings.size()>64 || !catalog.width || !catalog.picks) {
         err="expert cluster: empty or invalid bindings/catalog";return nullptr;
     }
     auto cluster=std::unique_ptr<ExpertCluster>(new ExpertCluster);auto& s=*cluster->state_;
+    s.coordinator_host=coordinator_host;
     s.width=catalog.width;s.picks=catalog.picks;
     std::map<uint32_t,size_t> indices;
     for(const auto& binding:bindings) {
@@ -101,6 +154,7 @@ std::unique_ptr<ExpertCluster> ExpertCluster::connect(const std::vector<ExpertWo
         }
     }
     if(!expected.empty() || s.owners.empty()) {err="expert cluster: missing expert owners";return nullptr;}
+    s.publish();
     for(auto& peer:s.peers) {
         if(!peer->stream.connect(peer->binding.endpoint,std::chrono::steady_clock::now()+std::chrono::seconds(10),err)) return nullptr;
     }

@@ -1,5 +1,6 @@
 #include "worker.hpp"
 #include "worker_probe.hpp"
+#include "worker_telemetry.hpp"
 #include "basalt/core/expert_connection.hpp"
 #include "basalt/core/expert_resources.hpp"
 #include "basalt/log.hpp"
@@ -156,13 +157,15 @@ int worker_subcommand(int argc,char** argv,bool check) {
                 host,core::sha256_hex(identity.pack).c_str(),core::sha256_hex(identity.owners).c_str(),
                 (unsigned long long)identity.expert_count,(unsigned long long)identity.expert_bytes);
             for (size_t i=0;i<report.samples.size();++i) std::printf("%s{\"bytes\":%llu,\"round_trip_us\":%.3f}",i?",":"",(unsigned long long)report.samples[i].bytes,report.samples[i].round_trip_us);
-            std::printf("],\"released_on_close\":true,\"computed_batches\":%zu,\"load\":%s}\n",requests.size(),load_json(report.load).c_str());
+            std::printf("],\"released_on_close\":true,\"computed_batches\":%zu,\"load\":%s,\"hardware\":%s}\n",requests.size(),load_json(report.load).c_str(),
+                report.sampled?core::expert_telemetry_json(report.telemetry).c_str():"null");
         } else {
             platform::TcpListener listener;
             if (!listener.open(endpoint,err)) return fail(err);
             std::printf("{\"event\":\"listening\",\"port\":%u,\"host\":%u,\"runtime_ready\":false}\n",(unsigned)listener.port(),host);
             ResidentWeights weights(args["--model"],*adapter,catalog,resources,placement,identity,file.file_bytes());
-            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights,&weights)) return fail(err);
+            WorkerTelemetry metrics(host);
+            if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights,&weights,[&]{return metrics.sample();})) return fail(err);
             std::printf("{\"event\":\"closed\",\"runtime_ready\":false}\n");
         }
     } catch (const std::exception& e) { return fail(std::string("worker control failed: ")+e.what()); }

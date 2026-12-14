@@ -101,7 +101,7 @@ def main():
                 raise
 
         def send(sock, kind, payload=b"", ticket=0, session=SESSION):
-            sock.sendall(HEADER.pack(b"BASALTX1", 1, kind, len(payload), session, ticket) + payload)
+            sock.sendall(HEADER.pack(b"BASALTX1", 2, kind, len(payload), session, ticket) + payload)
 
         def exact(sock, count):
             out = bytearray()
@@ -112,9 +112,15 @@ def main():
             return bytes(out)
 
         def receive(sock):
-            magic, version, kind, size, session, ticket = HEADER.unpack(exact(sock, HEADER.size))
-            assert magic == b"BASALTX1" and version == 1 and size <= 2 << 20
-            return kind, exact(sock, size), session, ticket
+            for _ in range(32):
+                magic, version, kind, size, session, ticket = HEADER.unpack(exact(sock, HEADER.size))
+                assert magic == b"BASALTX1" and version == 2 and size <= 2 << 20
+                payload = exact(sock, size)
+                if kind != 12:
+                    return kind, payload, session, ticket
+                schema, host, sequence = struct.unpack_from("<IIQ", payload)
+                assert 48 <= size <= 16384 and schema == 1 and host == 1 and sequence > 0
+            raise AssertionError("unbounded telemetry stream")
 
         def hello(sock):
             send(sock, 1, identity)
@@ -139,7 +145,7 @@ def main():
 
         child, port = start()
         with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
-            frame = HEADER.pack(b"BASALTX1", 1, 1, len(identity), SESSION, 0) + identity
+            frame = HEADER.pack(b"BASALTX1", 2, 1, len(identity), SESSION, 0) + identity
             for byte in frame:
                 sock.sendall(bytes([byte]))
             assert receive(sock) == (2, identity, SESSION, 0)
@@ -157,14 +163,14 @@ def main():
                 if mode in ("duplicate", "foreign-session"):
                     hello(sock)
                 if mode == "oversize":
-                    sock.sendall(HEADER.pack(b"BASALTX1", 1, 3, (2 << 20) + 1, SESSION, 1))
+                    sock.sendall(HEADER.pack(b"BASALTX1", 2, 3, (2 << 20) + 1, SESSION, 1))
                 elif mode == "version":
                     sock.sendall(HEADER.pack(b"BASALTX1", 99, 1, 148, SESSION, 0))
                 elif mode == "partial-header":
                     sock.sendall(b"BASAL")
                     sock.shutdown(socket.SHUT_WR)
                 elif mode == "partial-body":
-                    sock.sendall(HEADER.pack(b"BASALTX1", 1, 1, 148, SESSION, 0) + identity[:5])
+                    sock.sendall(HEADER.pack(b"BASALTX1", 2, 1, 148, SESSION, 0) + identity[:5])
                     sock.shutdown(socket.SHUT_WR)
                 else:
                     if mode == "duplicate":

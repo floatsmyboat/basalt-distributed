@@ -17,7 +17,8 @@ target_include_directories(digest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(digest PUBLIC warnings)
 add_library(expert_transport STATIC src/core/expert_wire.cpp src/core/expert_resources.cpp
     src/core/expert_identity.cpp src/core/expert_connection.cpp src/core/expert_load_plan.cpp src/core/expert_load_wire.cpp
-    src/core/expert_compute.cpp src/core/expert_client.cpp src/core/expert_cluster.cpp src/core/expert_cluster_config.cpp)
+    src/core/expert_compute.cpp src/core/expert_client.cpp src/core/expert_cluster.cpp src/core/expert_cluster_config.cpp
+    src/core/expert_telemetry.cpp)
 target_include_directories(expert_transport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(expert_transport PUBLIC digest expert_placement model_file platform warnings)
 

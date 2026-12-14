@@ -15,7 +15,46 @@ bool ExpertClient::exchange(Kind kind,Kind expected,const std::vector<uint8_t>& 
     const uint64_t ticket=kind==Kind::Hello?0:++ticket_;
     const auto limit=std::chrono::steady_clock::now()+budget;
     Frame request{{kind,(uint32_t)payload.size(),session_,ticket},payload};
-    if(!send(stream_,request,limit,err) || !receive(stream_,reply,limit,err)) return fail(err);
+    if(!send(stream_,request,limit,err)) return fail(err);
+    tx_+=expert_wire::kHeaderBytes+payload.size();
+    unsigned frames=0;
+    for(;;) {
+        if(!receive(stream_,reply,limit,err)) return fail(err);
+        rx_+=expert_wire::kHeaderBytes+reply.payload.size();
+        if(reply.header.session!=session_ || reply.header.ticket!=ticket) {
+            err="expert client: foreign or stale reply";return fail(err);
+        }
+        if(reply.header.kind!=Kind::Telemetry) break;
+        ExpertTelemetry sample;
+        if(++frames>(unsigned)budget.count()+2 || !decode_expert_telemetry(reply.payload,sample,err) ||
+           sample.host!=identity_.host || sample.sequence<=sequence_) {
+            err="expert client: invalid telemetry host, sequence or frame budget";return fail(err);
+        }
+        sequence_=sample.sequence;
+        std::map<uint32_t,ExpertGpuTelemetry> current;
+        for(auto& gpu:sample.gpus) {
+            for(const auto& [index,known]:inventory_) if(index!=gpu.index && !gpu.uuid.empty() && gpu.uuid==known.uuid) {
+                err="expert client: physical GPU ordinal changed";return fail(err);
+            }
+            const auto previous=inventory_.find(gpu.index);
+            if(previous!=inventory_.end()) {
+                const auto& known=previous->second;
+                if(!known.uuid.empty() && !gpu.uuid.empty() && known.uuid!=gpu.uuid) {
+                    err="expert client: physical GPU identity changed";return fail(err);
+                }
+                if(gpu.uuid.empty()) gpu.uuid=known.uuid;
+                if(gpu.name.empty()) gpu.name=known.name;
+                if(gpu.total==UINT64_MAX) gpu.total=known.total;
+            }
+            current[gpu.index]=gpu;
+        }
+        for(const auto& [index,known]:inventory_) if(!current.count(index)) {
+            ExpertGpuTelemetry missing;missing.index=index;missing.uuid=known.uuid;missing.name=known.name;missing.total=known.total;
+            sample.gpus.push_back(missing);current[index]=missing;
+        }
+        inventory_=std::move(current);
+        if(telemetry) telemetry(sample);
+    }
     if(reply.header.session!=session_ || reply.header.ticket!=ticket || reply.header.kind!=expected) {
         err="expert client: foreign, stale or rejected reply";return fail(err);
     }

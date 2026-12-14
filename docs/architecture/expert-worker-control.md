@@ -17,8 +17,8 @@ Every frame starts with 40 bytes. Integers are unsigned little-endian; no compil
 | Byte offset | Size | Field |
 | --- | ---: | --- |
 | 0 | 8 | ASCII `BASALTX1` |
-| 8 | 2 | Protocol version, 1 |
-| 10 | 2 | Kind: Hello 1, Welcome 2, Ping 3, Pong 4, Close 5, Closed 6, Error 7, Load 8, Loaded 9, Execute 10, Result 11 |
+| 8 | 2 | Protocol version, 2 |
+| 10 | 2 | Kind: Hello 1, Welcome 2, Ping 3, Pong 4, Close 5, Closed 6, Error 7, Load 8, Loaded 9, Execute 10, Result 11, Telemetry 12 |
 | 12 | 4 | Payload byte count, at most 2 MiB |
 | 16 | 16 | Nonzero connection session identity |
 | 32 | 8 | Execution ticket, at most 2^61 − 1 |
@@ -81,3 +81,9 @@ pipelined input during loading cancels cooperatively between bounded read/copy c
 and CUDA streams before releasing storage. A blocked filesystem read must return before cancellation completes.
 The [bounded expert computation](expert-worker-compute.md) extension uses admitted weights; the
 [coordinator](expert-coordinator.md) connects them to model inference after its own admission.
+
+Telemetry frames carry a bounded hardware sample and the current request session/ticket. The worker may
+send them before the final reply, including while Load or Execute is running. The client retains the
+original operation deadline, validates host identity and strictly increasing sample sequence, and bounds
+the number of intermediate frames. Older protocol versions are refused before resident loading.
+See [cluster metrics](cluster-metrics.md) for the payload and serving contract.

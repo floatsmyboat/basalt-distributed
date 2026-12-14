@@ -61,7 +61,7 @@ def main():
                     reader.join()
                     endpoints.append({"host": host, "endpoint": f"127.0.0.1:{first['port']}"})
                 config = root / f"{mode}-cluster.json"
-                config.write_text(json.dumps({"schema": 1, "resources": str(resource), "workers": endpoints}))
+                config.write_text(json.dumps({"schema": 2, "coordinator_host": 0, "resources": str(resource), "workers": endpoints}))
                 observed = root / f"{mode}.trace"
                 result = subprocess.run([engine, *common, "--expert-cluster", str(config), "--diag-gpu-ref", str(trace),
                                          "--diag-gpu-trace", str(observed)], capture_output=True, text=True, timeout=90)

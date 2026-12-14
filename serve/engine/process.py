@@ -59,6 +59,7 @@ import json
 import math
 import os
 import queue
+from .cluster_metrics import ClusterMetrics
 import signal
 import subprocess
 import threading
@@ -211,6 +212,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if "sleep_lock" not in self.__dict__:            # sleep, wake and close never overlap, across restarts too
             self.sleep_lock = threading.RLock()
         self.ended, self.unloaded = True, True
+        if "cluster" not in self.__dict__:
+            self.cluster = ClusterMetrics()
+        self.cluster.begin()
         if "loading" not in self.__dict__:               # restart() holds these across its __init__ calls
             self.loading, self.load_status = False, {}
         self.asleep = False              # its GPU state suspended by the driver (sleep/wake)
@@ -302,6 +306,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             if line.startswith("INFO "):
                 self.info.update(info_facts(line))
                 kv_rooms.extend(info_kv_rooms(line))
+            if line.startswith("XCLUSTER "):
+                self.cluster.feed(line)
             if line.startswith("VIDEO "):                # whether the in-engine encoder reads video
                 self.video = line[6:].strip()
             if line.startswith("READY"):
@@ -451,6 +457,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 if line.startswith("INFO "):                # a fact the engine updates as it runs; never a reply line
                     if self.proc is proc:
                         self.info.update(info_facts(line))
+                    continue
+                if line.startswith("XCLUSTER "):
+                    if self.proc is proc:
+                        self.cluster.feed(line)
                     continue
                 if line.startswith(CONSOLE_LINES):          # the console's figures (STATS); never a reply line
                     if self.proc is proc:
