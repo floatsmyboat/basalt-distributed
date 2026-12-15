@@ -1,0 +1,13 @@
+network:
+  version: 2
+  ethernets:
+    cluster-uplink:
+      networkmanager:
+        passthrough:
+          connection.interface-name: "CLUSTER_INTERFACE"
+          ethtool.coalesce-adaptive-rx: "0"
+          ethtool.coalesce-adaptive-tx: "0"
+          ethtool.coalesce-rx-usecs: "4"
+          ethtool.coalesce-tx-usecs: "4"
+          ethtool.coalesce-rx-frames: "8"
+          ethtool.coalesce-tx-frames: "8"

@@ -22,6 +22,7 @@ GPUs appear once in the cluster view. Paths are UTF-8; the resources path is rel
 ```
 
 Start the existing `basalt worker` command on each host with the same model and resource snapshot.
+Operators using a dedicated Linux link can persist the tested [interrupt moderation settings](cluster-network/README.md).
 The coordinator's primary GPU needs its own weight/cache/scratch capacity; exclude that GPU from expert
 capacity in the snapshot. Workers independently enforce live admission and retain their reserves.
 The coordinator retains packed token embeddings in host RAM after the workers load, with live checks
