@@ -1,5 +1,44 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
+# Basalt Distributed
+
+Basalt Distributed is a fork of [Basalt](https://github.com/jesdga95/basalt) for running a single mixture-of-experts (MoE) model across connected machines. The first goal is to fit larger models by spreading their expert weights across the cluster's GPU VRAM and system RAM. The second is to improve long-prompt processing and generation throughput while keeping Basalt's existing API and web UI.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    clients["API clients and web UI"]
+    pack["Matching .basalt model pack"]
+
+    subgraph host_a["Coordinator host"]
+        coordinator["Basalt server and coordinator GPU"]
+        local["Local expert worker<br/>Expert weights in RAM and VRAM"]
+        coordinator <-->|"Routed work and expert results"| local
+    end
+
+    subgraph host_b["Worker host"]
+        remote["Remote expert worker<br/>Expert weights in RAM and VRAM"]
+    end
+
+    clients <-->|"Requests, output tokens and metrics"| coordinator
+    coordinator <-->|"Routed work and results over TCP"| remote
+    pack -->|"Dense and shared weights"| coordinator
+    pack -->|"Assigned expert weights"| local
+    pack -->|"Assigned expert weights"| remote
+```
+
+The coordinator runs attention, owns the KV cache, and routes each token to the workers that hold its selected experts. Workers compute their assigned rows concurrently. The coordinator combines the replies and continues generation. The cluster view reports worker memory, GPU activity, and expert execution alongside serving metrics. The model pack can be on shared storage or supplied as matching local copies.
+
+## Project status
+
+- **Published work** includes fixed expert placement, native CPU and GPU workers, and cluster telemetry for GLM-5.3-Flash. It has been tested on two Linux hosts with four 16 GB Blackwell GPUs and a dedicated 25 GbE link.
+- **Experiments** include GPU-streamed prefill for DeepSeek V4.1 Flash, 128K retrieval, and two concurrent text sessions. These results are from local prototype builds.
+
+The [distributed development branch](https://github.com/floatsmyboat/basalt-distributed/tree/distributed/glm53-experts) contains the published cluster code. See the [expert coordinator guide](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/expert-coordinator.md), [placement configuration](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/expert-placement.md), and [cluster metrics](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/cluster-metrics.md) to set up or inspect a cluster.
+
+## Upstream Basalt
+
 Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4** and **GLM-5.3-Flash**. It runs
 on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integrated Blackwell of the DGX Spark and the RTX Spark
 (Arm64, sm_121), with what does not fit in VRAM
