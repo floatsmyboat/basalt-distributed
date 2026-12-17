@@ -16,7 +16,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         reopen_plan_ = 0;
     }
     in_prompt_ = r.more;
-    if (r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > prefillp::kStepPrompt) {
+    if (!m_.cluster_requested() && r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > prefillp::kStepPrompt) {
         std::string err;
         const int batched = r.n_tokens;
         // a read closed between chunks for the windows reopens for its remaining tokens, so a short
@@ -211,6 +211,7 @@ void Session::images_done() {
 }
 
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid) {
+    if (m_.cluster_requested()) return {model::Status::Refused, "deepseek41: expert cluster supports text prompts"};
     if (!prefillp::may_resume(pos, (int64_t) hist_.size(), whole_from_)) return {model::Status::Error, kSkippedRows};
     sync_rewind(pos);
     settle_tier();

@@ -222,6 +222,7 @@ bool KernelOps::attn_rows(int il, int n_segs, KernelOps* const* seg, const int* 
 
 /// The expert staging and the card's tier, built on first use.
 bool KernelOps::ensure_tier(std::string& err) {
+    if (m_.cluster_requested()) return ensure_cluster_staging(err);
     if (tier_) return true;
     core::OnDevice here(dev_);
     const int rows = m_.batch_rows();

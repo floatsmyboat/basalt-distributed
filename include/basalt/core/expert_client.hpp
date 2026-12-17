@@ -16,7 +16,7 @@ public:
     uint64_t tx_bytes() const {return tx_;}
     uint64_t rx_bytes() const {return rx_;}
 private:
-    bool exchange(expert_wire::Kind, expert_wire::Kind, const std::vector<uint8_t>&,
+    bool exchange(expert_wire::Kind, expert_wire::Kind, std::vector<uint8_t>,
                   expert_wire::Frame&, std::chrono::seconds budget, std::string& err);
     bool fail(std::string& err);
     platform::TcpStream& stream_;

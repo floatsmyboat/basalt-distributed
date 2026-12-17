@@ -103,6 +103,11 @@ modes it runs.
   0.2805 against 0.2794); the same text with the tier frozen.
 - **STQ (`v8`) packs:** supported on single GPU, two-GPU `split`, and multi-GPU `peer` (including `-DPEER_ADA=ON` for sm_89 peer cards). When host RAM holds the remaining experts with zero file spill, peer slots pack to each expert's exact 256-byte-aligned blob size; prompts >= 64 tokens split peer-homed and rate-balanced RAM experts across the cards in parallel (`StqPeerPrefill`), falling back to single-card staging if peer VRAM is tight.
 
+For fixed expert workers across machines, use `--expert-cluster FILE --gpu 0 --spec 0` with a pack that uses a
+uniform native expert format within each layer, such as UD-IQ1_M. The coordinator runs one text session with
+attention, the KV cache, and direct Engram reads. Expert workers hold the routed weights. Prompt tokens use the
+same bounded windows as short local prompts.
+
 ## Long prompts
 
 - Chunks are 16,384 tokens, halved down to 256 to fit memory.

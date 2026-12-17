@@ -1,6 +1,7 @@
 #include "basalt/core/expert_client.hpp"
 #include "basalt/core/expert_load_wire.hpp"
 #include <random>
+#include <utility>
 
 namespace basalt::core {
 using namespace expert_wire;
@@ -9,14 +10,14 @@ bool ExpertClient::fail(std::string& err) {
     if(err.empty()) err="expert client: invalid state or reply";
     return false;
 }
-bool ExpertClient::exchange(Kind kind,Kind expected,const std::vector<uint8_t>& payload,Frame& reply,
+bool ExpertClient::exchange(Kind kind,Kind expected,std::vector<uint8_t> payload,Frame& reply,
                             std::chrono::seconds budget,std::string& err) {
     if(terminal_ || (kind!=Kind::Hello && (!welcomed_ || ticket_==kMaxTicket))) return fail(err);
     const uint64_t ticket=kind==Kind::Hello?0:++ticket_;
     const auto limit=std::chrono::steady_clock::now()+budget;
-    Frame request{{kind,(uint32_t)payload.size(),session_,ticket},payload};
+    Frame request{{kind,(uint32_t)payload.size(),session_,ticket},std::move(payload)};
     if(!send(stream_,request,limit,err)) return fail(err);
-    tx_+=expert_wire::kHeaderBytes+payload.size();
+    tx_+=expert_wire::kHeaderBytes+request.payload.size();
     unsigned frames=0;
     for(;;) {
         if(!receive(stream_,reply,limit,err)) return fail(err);

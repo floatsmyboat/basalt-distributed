@@ -25,6 +25,7 @@
 #include <vector>
 
 namespace basalt::core {
+class ExpertCluster;
 class ExpertTier;
 struct ExpertTierSpec;
 }
@@ -57,6 +58,7 @@ constexpr int kMaxSecondCards = 4;
 
 class DsModel final : public model::LoadedModel, private model::SplitHooks {
 public:
+    DsModel();
     ~DsModel() override;
     /// The dense tensors (every one but the token embedding, read per token from the file), the context, the sessions and
     /// then the expert tier, sized from what they leave; every read queued in `reads`.
@@ -82,6 +84,8 @@ public:
 
     const Pack& pack() const { return pack_; }
     const Geometry& geo() const { return pack_.geo; }
+    bool cluster_requested() const { return !tiers_.expert_cluster.empty(); }
+    core::ExpertCluster* cluster() const { return cluster_.get(); }
     /// Device tensor `blk.<layer>.<suffix>` or a global name; null when absent.
     const DevTensor* tensor(const std::string& name) const;
     const DevTensor* tensor(int layer, const char* suffix) const { return tensor("blk." + std::to_string(layer) + "." + suffix); }
@@ -201,6 +205,8 @@ private:
     std::array<int, 2> tier_lo_ {0, 0};       ///< the first global layer each card's tier covers
     std::array<int, 2> tier_n_ {0, 0};        ///< the MoE layers each card's tier holds
     model::LoadRequest tiers_;
+    model::Result connect_cluster();
+    std::unique_ptr<core::ExpertCluster> cluster_;
     mutable PromptHost prompt_host_;   // before the tier: the tier goes first
     mutable uint32_t split_ram_only_mask_ = 0;   // bits of cards whose tiers reported 0 file-backed experts
     mutable std::array<SharedTier, 2> shared_tier_;

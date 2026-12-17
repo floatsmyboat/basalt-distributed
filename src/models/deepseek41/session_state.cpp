@@ -1,5 +1,6 @@
 // src/models/deepseek41/session_state.cpp - Session state: running state, memory limits, expert counts and map, cell save and restore, KV trim and room.
 #include "models/deepseek41/session_internal.hpp"
+#include "basalt/core/expert_cluster.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -73,7 +74,13 @@ model::Result Session::set_vram_reserve(int64_t mib, int64_t& expert_slots) {
     return {};
 }
 
-Session::ExpertCounts Session::expert_counts() const { return core::tier_counts(tiers()); }
+Session::ExpertCounts Session::expert_counts() const {
+    if (const auto* cluster = m_.cluster()) {
+        const auto counts = cluster->stats();
+        return {0, (int64_t)(counts.cpu_rows + counts.gpu_rows), (int64_t)counts.gpu_rows, 0};
+    }
+    return core::tier_counts(tiers());
+}
 
 std::vector<Session::CardExperts> Session::experts_by_card() const { return core::tier_cards(tiers()); }
 

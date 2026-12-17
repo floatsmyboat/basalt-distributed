@@ -1,165 +1,20 @@
 #include "models/glm5next/expert_worker.hpp"
 #include "models/glm5next/pack.hpp"
-#include "basalt/core/device.hpp"
-#include "basalt/kernels/cpu/pool.hpp"
-#include "basalt/kernels/iq_kernels.hpp"
-#include <cuda_runtime.h>
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cstring>
-#include <limits>
-#include <map>
+#include "basalt/core/native_expert_worker.hpp"
 
 namespace basalt::models::glm5next {
-namespace {
-using Clock=std::chrono::steady_clock;
-uint64_t us(Clock::time_point begin) {return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-begin).count();}
-void cu(cudaError_t e) {if(e!=cudaSuccess) throw core::CudaError(cudaGetErrorString(e),(int)e);}
-struct Metadata {
-    unsigned long long ptr[64]{};
-    int32_t start[65]{},count=0,dst[64]{},tok[64]{};
-};
-struct Gpu {
-    int device=0; cudaStream_t stream=nullptr;
-    std::vector<void*> memory;
-    float *x=nullptr,*out=nullptr,*host=nullptr;
-    void *act=nullptr,*scratch=nullptr;
-    Metadata* meta=nullptr;
-    explicit Gpu(int d):device(d) {}
-    ~Gpu() {
-        if(cudaSetDevice(device)!=cudaSuccess) return;
-        if(stream) cudaStreamSynchronize(stream);
-        for(auto* p:memory) cudaFree(p);
-        if(host) cudaFreeHost(host);
-        if(stream) cudaStreamDestroy(stream);
+std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(const std::string& path,
+                                                              const core::ExpertStore& store, std::string& err) {
+    Pack pack;
+    if (!open_pack(path, pack, err)) return nullptr;
+    const auto& g = pack.geo;
+    core::NativeWorkerSpec spec{g.n_embd, g.n_ff_exp, g.n_used, g.n_expert, {}};
+    spec.layers.resize(g.n_model_layers());
+    for (int l = g.leading_dense; l < g.n_model_layers(); ++l) {
+        const auto& layer = pack.experts.at(l);
+        const float limit = (size_t)l < g.clamp_exp.size() ? g.clamp_exp[l] : 0.f;
+        spec.layers[l] = {layer.gu_type, layer.d_type, layer.blob_bytes, limit};
     }
-    void* alloc(size_t bytes) {void* p=nullptr; cu(cudaMalloc(&p,bytes));memory.push_back(p);return p;}
-    void init(int width,size_t act_bytes,size_t scratch_bytes) {
-        memory.reserve(5);
-        cu(cudaSetDevice(device)); (void)core::device_info(device);
-        cu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
-        x=(float*)alloc((size_t)width*8*4); act=alloc(act_bytes*8);scratch=alloc(scratch_bytes);
-        out=(float*)alloc((size_t)width*64*4);meta=(Metadata*)alloc(sizeof(Metadata));
-        cu(cudaHostAlloc((void**)&host,(size_t)width*64*4,cudaHostAllocPortable));
-    }
-};
-class Worker final:public core::ExpertWorkerExecutor {
-public:
-    Worker(Pack pack,const core::ExpertStore& store):pack_(std::move(pack)),store_(store) {}
-    void init() {
-        const auto& g=pack_.geo;
-        if(g.n_embd<=0 || g.n_embd>16384 || g.n_ff_exp<=0 || g.n_used>8) throw std::runtime_error("unsupported worker geometry");
-        formats_.resize(g.n_model_layers()); layouts_.resize(g.n_model_layers());
-        size_t act=0,scratch=0;
-        for(int l=g.leading_dense;l<g.n_model_layers();++l) {
-            const auto& e=pack_.experts.at(l);std::string err;
-            const float limit=(size_t)l<g.clamp_exp.size()?g.clamp_exp[l]:0;
-            if(!kernels::cpu::native_fmt(e.gu_type,e.d_type,g.n_embd,g.n_ff_exp,formats_[l],err,limit)) throw std::runtime_error(err);
-            layouts_[l]=kernels::native_expert_layout(e.gu_type,e.d_type,g.n_embd,g.n_ff_exp,limit);
-            if(layouts_[l].bytes!=e.blob_bytes) throw std::runtime_error("expert layout mismatch");
-            act=std::max(act,kernels::native_expert_act_bytes(formats_[l]));
-            scratch=std::max(scratch,kernels::native_expert_scratch_bytes(layouts_[l],64));
-        }
-        for(const auto& p:store_.plan().pools) {
-            if(p.gpu<0) pool_=std::make_unique<kernels::cpu::ExpertPool>(kernels::cpu::start_pool_workers(0,false,kernels::cpu::PoolAffinity::All),kernels::cpu::PoolAffinity::All);
-            else {auto gpu=std::make_unique<Gpu>(p.gpu);gpu->init(g.n_embd,act,scratch);gpus_.emplace(p.gpu,std::move(gpu));}
-        }
-    }
-    bool execute(const core::ExpertComputeRequest& r,const std::atomic<bool>& cancel,core::ExpertComputeResult& out,std::string& err) override {
-        out={};const auto begin=Clock::now();
-        if(!core::validate_expert_compute(r,err)) return false;
-        const auto& g=pack_.geo;
-        if(!store_.ready() || r.width!=(uint32_t)g.n_embd || r.picks>(uint32_t)g.n_used ||
-           r.layer<(uint32_t)g.leading_dense || r.layer>=(uint32_t)g.n_model_layers()) {
-            err="glm5next worker: weights or geometry unavailable";return false;
-        }
-        core::ExpertComputeResult result;result.width=r.width;
-        result.values.assign(r.routes.size()*r.width,std::numeric_limits<float>::quiet_NaN());
-        std::map<uint32_t,core::ExpertResidentBlob> blobs;
-        for(const auto& row:r.routes) {
-            auto blob=store_.expert({core::ExpertSet::Main,r.layer,row.expert});
-            if(row.expert>=(uint32_t)g.n_expert || !blob.data || blob.bytes!=layouts_[r.layer].bytes) {
-                err="glm5next worker: request names an unowned expert";return false;
-            }
-            blobs.emplace(row.expert,blob);result.rows.push_back(row.row);
-        }
-        if(cancel.load()) {err="glm5next worker: cancelled";return false;}
-        bool cpu_running=false;
-        std::map<int,std::vector<size_t>> mapping;
-        std::map<int,Metadata> metadata;
-        std::vector<uint8_t> quant;
-        std::array<kernels::cpu::ExpertJobMulti,64> jobs{}; int njobs=0;
-        const auto drain=[&] {
-            if(cpu_running) {pool_->finish_split_multi_native();cpu_running=false;}
-            cudaError_t first=cudaSuccess;
-            for(const auto& [d,m]:mapping) {
-                auto e=cudaSetDevice(d);
-                if(e==cudaSuccess) e=cudaStreamSynchronize(gpus_.at(d)->stream);
-                if(first==cudaSuccess && e!=cudaSuccess) first=e;
-            }
-            cu(first); // Every other device must drain even when one reports failure.
-        };
-        try {
-            const auto& fmt=formats_[r.layer];
-            if(pool_) {
-                quant.resize((size_t)r.tokens*fmt.act_bytes);
-                for(uint32_t t=0;t<r.tokens;++t) kernels::cpu::native_quant_act(fmt,r.activations.data()+(size_t)t*r.width,quant.data()+(size_t)t*fmt.act_bytes);
-            }
-            for(const auto& [expert,blob]:blobs) {
-                if(blob.gpu<0) {
-                    auto& job=jobs[njobs++];job.blob=blob.data;
-                    for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
-                        job.nact[job.nt]=quant.data()+(size_t)(r.routes[i].row/r.picks)*fmt.act_bytes;
-                        job.out[job.nt]=result.values.data()+i*r.width;++job.nt;++result.cpu_rows;
-                    }
-                } else {
-                    auto& m=metadata[blob.gpu];auto& rows=mapping[blob.gpu];
-                    m.ptr[m.count]=(unsigned long long)blob.data;m.start[m.count]=(int32_t)rows.size();
-                    for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
-                        const size_t at=rows.size();m.dst[at]=(int32_t)at;m.tok[at]=(int32_t)(r.routes[i].row/r.picks);rows.push_back(i);++result.gpu_rows;
-                    }
-                    m.start[++m.count]=(int32_t)rows.size();
-                }
-            }
-            result.prepare_us=us(begin); const auto submit=Clock::now();
-            if(njobs) cpu_running=pool_->start_split_multi_native(fmt,jobs.data(),njobs);
-            for(const auto& [d,m]:metadata) {
-                if(cancel.load()) break;
-                auto& gpu=*gpus_.at(d);cu(cudaSetDevice(d));
-                cu(cudaMemcpyAsync(gpu.x,r.activations.data(),r.activations.size()*4,cudaMemcpyHostToDevice,gpu.stream));
-                cu(cudaMemcpyAsync(gpu.meta,&m,sizeof(m),cudaMemcpyHostToDevice,gpu.stream));
-                kernels::native_expert_act_rows(fmt,gpu.x,r.tokens,gpu.act,gpu.stream);
-                kernels::native_expert_grouped(layouts_[r.layer],gpu.meta->ptr,gpu.meta->start,&gpu.meta->count,
-                    gpu.meta->dst,gpu.meta->tok,64,64,gpu.act,gpu.scratch,gpu.out,gpu.stream,m.count);
-                cu(cudaGetLastError());
-                cu(cudaMemcpyAsync(gpu.host,gpu.out,mapping[d].size()*r.width*4,cudaMemcpyDeviceToHost,gpu.stream));
-            }
-            result.submit_us=us(submit);const auto waiting=Clock::now();drain();result.drain_us=us(waiting);
-            if(cancel.load()) {err="glm5next worker: cancelled";return false;}
-            for(const auto& [d,rows]:mapping) for(size_t i=0;i<rows.size();++i)
-                std::memcpy(result.values.data()+rows[i]*r.width,gpus_.at(d)->host+i*r.width,r.width*4);
-            result.total_us=us(begin);
-            if(!core::validate_expert_result(r,result,err)) return false;
-            out=std::move(result);return true;
-        } catch(const std::exception& e) {
-            err=std::string("glm5next worker: ")+e.what();
-            try {drain();} catch(const std::exception& cleanup) {err+="; drain: ";err+=cleanup.what();}
-            return false;
-        }
-    }
-private:
-    Pack pack_;const core::ExpertStore& store_;
-    std::vector<kernels::cpu::NativeFmt> formats_;
-    std::vector<kernels::NativeExpertLayout> layouts_;
-    std::unique_ptr<kernels::cpu::ExpertPool> pool_;
-    std::map<int,std::unique_ptr<Gpu>> gpus_;
-};
+    return core::make_native_expert_worker(std::move(spec), store, err);
 }
-std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(const std::string& path,const core::ExpertStore& store,std::string& err) {
-    try {
-        Pack pack;if(!open_pack(path,pack,err)) return nullptr;
-        auto worker=std::make_unique<Worker>(std::move(pack),store);worker->init();return worker;
-    } catch(const std::exception& e) {err=std::string("glm5next worker: ")+e.what();return nullptr;}
-}
-}
+}  // namespace basalt::models::glm5next

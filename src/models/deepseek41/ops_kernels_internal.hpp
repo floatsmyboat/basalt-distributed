@@ -268,6 +268,7 @@ public:
     // the tier's least placement and the staging made before it (each buffer counted at the driver's 2 MiB rounding)
     uint64_t kv_floor_after() const override {
         const auto up = [](size_t b) { return (uint64_t) (b + (2u << 20) - 1) / (2u << 20) * (2u << 20); };
+        if (m_.cluster_requested()) return ex_rows_ ? 0 : up((size_t)kMaxT * g_.n_used * g_.n_embd * sizeof(float));
         uint64_t staged = 0;
         if (!sc_->experts) {
             const Staging st = staging();
@@ -276,6 +277,9 @@ public:
         return staged + core::ExpertTier::least_free(m_.tier_spec(card_), tier_reserve());
     }
     bool ensure_tier(std::string& err);
+    bool ensure_cluster_staging(std::string& err);
+    bool cluster_routed(int layer, int tokens, const float* weights, float* out, float* shared,
+                        void* stream, std::string& err);
 
     core::ExpertTier* expert_tier(std::string& err) override { return ensure_tier(err) ? tier_.get() : nullptr; }
     void stage_rows(int T, const float* x, void* stream) override;

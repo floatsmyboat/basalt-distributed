@@ -109,7 +109,7 @@
   },
   "engineFlags": {
    "properties": {
-    "expert-cluster": {"type": ["string", "number"], "description": "GLM expert worker cluster. Requires one coordinator GPU and no speculative drafting."},
+    "expert-cluster": {"type": ["string", "number"], "description": "Distributed expert workers for GLM and DeepSeek. Requires one coordinator GPU and no speculative drafting. DeepSeek supports one text session and uniform native expert formats per layer."},
     "expert-profile": {"type": ["string", "number"], "description": "Which experts start in VRAM."},
     "tokens": {"type": ["string", "number"], "description": "The prompt as token ids."},
     "tokens-file": {"type": ["string", "number"], "description": "The prompt as token ids."},

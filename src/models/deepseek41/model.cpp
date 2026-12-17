@@ -2,6 +2,7 @@
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/core/expert_cluster.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -115,6 +116,8 @@ bool dspark_weight_bytes(const Pack& pack, int draft_experts, const std::string&
 }
 
 }  // namespace
+
+DsModel::DsModel() = default;
 
 DsModel::~DsModel() {
     for (auto& [name, t] : dev_) {
@@ -667,6 +670,12 @@ std::string DsModel::gpu_report(int card) const {
 model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads,
                             std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
+    if (!req.expert_cluster.empty() &&
+        (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One || req.spec != 0 ||
+         req.sessions != 1 || req.vision || req.route.tail_skip || req.route.prior != 0 ||
+         req.ple_io == "ram"))
+        return {model::Status::Refused,
+                "deepseek41: expert cluster requires one coordinator GPU, one text session, --spec 0, complete routing and direct Engram reads"};
     if (!req.ple_io.empty() && req.ple_io != "direct" && req.ple_io != "ram")
         return {model::Status::Error, "deepseek41: --ple-io " + req.ple_io + ": direct or ram"};
     std::string err;
@@ -771,8 +780,9 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     for (int c = 0; r.ok() && c < cards(); ++c) {
         uint64_t free_b = 0;
         if (!card_free(c, free_b)) break;
-        const uint64_t keep = ((uint64_t) tiers_.vram_reserve_mib << 20) +
-                              prefillp::chunk_bytes(prompt_dims(), prefillp::kGridChunk, prefillp::kGridChunk) + prefillp::kMargin;
+        const uint64_t prompt_room = cluster_requested() ? sessions.front()->kv_floor_after(c) :
+            prefillp::chunk_bytes(prompt_dims(), prefillp::kGridChunk, prefillp::kGridChunk) + prefillp::kMargin;
+        const uint64_t keep = ((uint64_t) tiers_.vram_reserve_mib << 20) + prompt_room;
         kv_pool_[(size_t) c].pool.set_budget(free_b > keep ? free_b - keep : 0);
     }
     // --kv-pool full|N: each card's floor is held now, before the expert tier takes what the card has left
@@ -812,6 +822,7 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
 }
 
 model::Result DsModel::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>&) {
+    if (cluster_requested()) return connect_cluster();
     std::string err;
     for (size_t c = 0; c < shared_tier_.size(); ++c) {   // a tier reserves and backs its slots on the card that runs its layers
         if (!shared_tier_[c].tier) continue;

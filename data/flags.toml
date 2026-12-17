@@ -37,9 +37,9 @@
 #            this flag too.
 
 [engine]
-expert-cluster.flag = {value = "FILE", type = "string", models = ["glm5next"]}
-expert-cluster.help = "fixed-ownership expert workers and resource snapshot (JSON);\nGLM coordinator on one primary GPU, with --spec 0"
-expert-cluster.doc = {type = "file", default = "off", text = "GLM expert worker cluster. Requires one coordinator GPU and no speculative drafting."}
+expert-cluster.flag = {value = "FILE", type = "string", models = ["deepseek41", "glm5next"]}
+expert-cluster.help = "fixed-ownership expert workers and resource snapshot (JSON);\none coordinator GPU, with --spec 0"
+expert-cluster.doc = {type = "file", default = "off", text = "Distributed expert workers for GLM and DeepSeek. Requires one coordinator GPU and no speculative drafting. DeepSeek supports one text session and uniform native expert formats per layer."}
 help.flag = {short = "-h"}
 model.flag = {value = "FILE", type = "string"}
 model.help = "the .basalt model file (required): the dense weights, experts, source tensors\n(embedding, PLE table, native projections, head), draft layer and 8-bit\nhyper-connection copies all come from it; the expert profile from\n--expert-profile, else data/profiles"

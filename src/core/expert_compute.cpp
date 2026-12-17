@@ -1,7 +1,9 @@
 #include "basalt/core/expert_compute.hpp"
 #include "basalt/core/expert_wire.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <set>
 
 namespace basalt::core {
@@ -13,9 +15,28 @@ bool shape(uint32_t width,uint64_t rows) {
 struct Reader {
     const std::vector<uint8_t>& b; size_t at=0;
     uint64_t get(size_t n) {uint64_t v=0; for(size_t i=0;i<n;++i) v|=uint64_t(b[at++])<<(8*i); return v;}
+
+    // Call only after checking the exact frame length.
+    void read_floats(std::vector<float>& values, size_t count) {
+        values.resize(count);
+        if constexpr (std::endian::native == std::endian::little) {
+            const size_t bytes = count * sizeof(float);
+            std::memcpy(values.data(), b.data() + at, bytes);
+            at += bytes;
+        } else {
+            for (float& value : values) value = std::bit_cast<float>((uint32_t)get(4));
+        }
+    }
 };
-void floats(std::vector<uint8_t>& bytes,const std::vector<float>& values) {
-    for(float v:values) expert_wire::append_u32(bytes,std::bit_cast<uint32_t>(v));
+
+void append_floats(std::vector<uint8_t>& bytes, const std::vector<float>& values) {
+    if (values.empty()) return;
+    if constexpr (std::endian::native == std::endian::little) {
+        const auto* data = reinterpret_cast<const unsigned char*>(values.data());
+        bytes.insert(bytes.end(), data, data + values.size() * sizeof(float));
+    } else {
+        for (float value : values) expert_wire::append_u32(bytes, std::bit_cast<uint32_t>(value));
+    }
 }
 }
 bool validate_expert_compute(const ExpertComputeRequest& r,std::string& err) {
@@ -41,9 +62,10 @@ bool validate_expert_result(const ExpertComputeRequest& request,const ExpertComp
 }
 std::vector<uint8_t> encode_expert_compute(const ExpertComputeRequest& r) {
     std::vector<uint8_t> b;
+    b.reserve(20 + r.routes.size() * 8 + r.activations.size() * sizeof(float));
     for(uint32_t v:{r.layer,r.width,r.tokens,r.picks,(uint32_t)r.routes.size()}) expert_wire::append_u32(b,v);
     for(const auto& e:r.routes) {expert_wire::append_u32(b,e.expert);expert_wire::append_u32(b,e.row);}
-    floats(b,r.activations); return b;
+    append_floats(b,r.activations); return b;
 }
 bool decode_expert_compute(const std::vector<uint8_t>& b,ExpertComputeRequest& out,std::string& err) {
     out={}; if(b.size()<20 || b.size()>expert_wire::kMaxPayload) return fail(err,"invalid request size");
@@ -53,17 +75,18 @@ bool decode_expert_compute(const std::vector<uint8_t>& b,ExpertComputeRequest& o
     if(!shape(r.width,rows) || r.tokens<1 || r.tokens>kExpertComputeTokens || r.picks<1 || r.picks>kExpertComputePicks ||
        b.size()!=20+uint64_t(rows)*8+uint64_t(r.tokens)*r.width*4) return fail(err,"malformed request length");
     for(uint32_t i=0;i<rows;++i) r.routes.push_back({(uint32_t)in.get(4),(uint32_t)in.get(4)});
-    r.activations.resize((size_t)r.tokens*r.width);
-    for(auto& v:r.activations) v=std::bit_cast<float>((uint32_t)in.get(4));
+    in.read_floats(r.activations, (size_t)r.tokens * r.width);
     if(!validate_expert_compute(r,err)) return false;
     out=std::move(r);return true;
 }
 std::vector<uint8_t> encode_expert_result(const ExpertComputeResult& r) {
-    std::vector<uint8_t> b; expert_wire::append_u32(b,r.width);expert_wire::append_u32(b,(uint32_t)r.rows.size());
+    std::vector<uint8_t> b;
+    b.reserve(48 + r.rows.size() * 4 + r.values.size() * sizeof(float));
+    expert_wire::append_u32(b,r.width);expert_wire::append_u32(b,(uint32_t)r.rows.size());
     for(uint64_t v:{r.total_us,r.prepare_us,r.submit_us,r.drain_us}) expert_wire::append_u64(b,v);
     expert_wire::append_u32(b,r.cpu_rows);expert_wire::append_u32(b,r.gpu_rows);
     for(uint32_t row:r.rows) expert_wire::append_u32(b,row);
-    floats(b,r.values);return b;
+    append_floats(b,r.values);return b;
 }
 bool decode_expert_result(const std::vector<uint8_t>& b,ExpertComputeResult& out,std::string& err) {
     out={}; if(b.size()<48 || b.size()>expert_wire::kMaxPayload) return fail(err,"invalid result size");
@@ -78,8 +101,9 @@ bool decode_expert_result(const std::vector<uint8_t>& b,ExpertComputeResult& out
         if(row>=kExpertComputeRows || !seen.insert(row).second) return fail(err,"duplicate or invalid result row");
         r.rows.push_back(row);
     }
-    r.values.resize((size_t)rows*r.width);
-    for(auto& v:r.values) {v=std::bit_cast<float>((uint32_t)in.get(4));if(!std::isfinite(v)) return fail(err,"nonfinite result");}
+    in.read_floats(r.values, (size_t)rows * r.width);
+    if (!std::all_of(r.values.begin(), r.values.end(), [](float value) { return std::isfinite(value); }))
+        return fail(err, "nonfinite result");
     out=std::move(r);return true;
 }
 }
