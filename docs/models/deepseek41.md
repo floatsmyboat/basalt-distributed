@@ -103,10 +103,25 @@ modes it runs.
   0.2805 against 0.2794); the same text with the tier frozen.
 - **STQ (`v8`) packs:** supported on single GPU, two-GPU `split`, and multi-GPU `peer` (including `-DPEER_ADA=ON` for sm_89 peer cards). When host RAM holds the remaining experts with zero file spill, peer slots pack to each expert's exact 256-byte-aligned blob size; prompts >= 64 tokens split peer-homed and rate-balanced RAM experts across the cards in parallel (`StqPeerPrefill`), falling back to single-card staging if peer VRAM is tight.
 
+## Distributed serving
+
 For fixed expert workers across machines, use `--expert-cluster FILE --gpu 0 --spec 0` with a pack that uses a
-uniform native expert format within each layer, such as UD-IQ1_M. The coordinator runs one text session with
-attention, the KV cache, and direct Engram reads. Expert workers hold the routed weights. Prompt tokens use the
-same bounded windows as short local prompts.
+uniform native expert format within each layer, such as UD-IQ1_M. The [expert coordinator guide](../architecture/expert-coordinator.md)
+describes the worker endpoints and resource snapshot. The coordinator runs attention and routing, holds the KV
+caches and reads Engram from storage. The workers hold the routed experts, and the coordinator keeps token
+embeddings in RAM after worker admission.
+
+The tested HTTP configuration uses `--diag-rows 1024 --max-running 2` to batch prefill across workers and admit
+two decode sessions. Add `--vision dynamic` to the HTTP server for a pack with a vision projector. Encoding runs
+on the coordinator GPU. Leave room for the encoder and image workspaces in the coordinator card's expert budget.
+Use `basalt plan-experts` to check the new placement before starting the workers.
+
+For the tested single-file 1214 v3 pack, adapt a local staging copy for this branch's v2 reader. Use
+`python3 tools/convert/deepseek1214_compat.py STAGING.basalt --sha256 PUBLISHED_SHA256`, replacing the digest
+with the checksum of the published pack. The command verifies the original copy before changing its four-byte
+version field.
+
+[DeepSeek cluster benchmarks](../benchmarks/deepseek-distributed.md)
 
 ## Long prompts
 

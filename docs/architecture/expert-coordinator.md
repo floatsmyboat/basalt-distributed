@@ -5,6 +5,9 @@ GLM can execute its main routed experts through persistent native workers using
 ordered FP32 weighted sum stay on the coordinator GPU. The coordinator opens no main expert tier and
 holds no duplicate main expert weights. The normal serving loop and local startup remain shared.
 
+[Distributed DeepSeek](../models/deepseek41.md#distributed-serving) uses the same worker setup. Its
+prefill, image input and two-slot configuration are covered in the model guide.
+
 The configuration names a [resource snapshot](expert-placement.md) and exactly one numeric IPv4 endpoint
 per resource host. `coordinator_host` identifies the worker on the coordinator machine, so its physical
 GPUs appear once in the cluster view. Paths are UTF-8; the resources path is relative to the process working directory.

@@ -155,7 +155,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `resident-budget-gib` | engine | GiB | auto | At most N GiB of experts in RAM, hottest first. |
 | `mmap-experts` | engine | switch | off | Flash-Next only. Use a file mapping instead of the RAM copy. The first rounds after a restart run slower while pages fault in, so drop them from benchmarks. |
 | `shared-expert-arena` | engine | file path | off | Flash-Next only. One shared file for the resident arena across processes (put it on `/dev/shm`). |
-| `expert-cluster` | engine | file | off | Distributed expert workers for GLM and DeepSeek. Requires one coordinator GPU and no speculative drafting. DeepSeek supports one text session and uniform native expert formats per layer. |
+| `expert-cluster` | engine | file | off | Distributed expert workers for GLM and DeepSeek with one coordinator GPU. DeepSeek requires uniform native expert formats per layer. Use `--spec 0` with wide prefill and two DeepSeek sessions. |
 | `expert-profile` | engine | file | `data/profiles/<arch>-<layers>x<experts>.prof` | Which experts start in VRAM. |
 | `expert-profile-save` | engine | file | off | Flash-Next only. Save the learned placement on exit and periodically; a start places from it. Needs the adaptive tier. |
 | `expert-profile-save-every` | engine | minutes | 10 (`0` = on exit only) | Flash-Next only. Save period. |
