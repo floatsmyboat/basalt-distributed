@@ -15,7 +15,8 @@ void put(uint8_t* p, uint64_t value, size_t n) {
 }
 bool valid(const Header& h, std::string& err) {
     const auto fail = [&](const char* why) { err = std::string("expert wire: ")+why; return false; };
-    if (h.bytes > kMaxPayload) return fail("payload exceeds frame bound");
+    const bool prefill = h.kind == Kind::Prefill || h.kind == Kind::Prefilled || h.kind == Kind::PrefillQ8;
+    if (h.bytes > (prefill ? kMaxPrefillPayload : kMaxPayload)) return fail("payload exceeds frame bound");
     if (std::all_of(h.session.begin(),h.session.end(),[](uint8_t b){return b==0;})) return fail("zero session identity");
     if (h.ticket > kMaxTicket) return fail("ticket exceeds execution bound");
     switch (h.kind) {
@@ -27,6 +28,10 @@ bool valid(const Header& h, std::string& err) {
             return h.ticket != 0 && h.bytes == 0 ? true : fail("invalid close envelope");
         case Kind::Loaded:
             return h.ticket != 0 && h.bytes>=40 && h.bytes<=40+65*56 && (h.bytes-40)%56==0 ? true : fail("invalid load report envelope");
+        case Kind::Prefill: case Kind::PrefillQ8:
+            return h.ticket != 0 && h.bytes >= 36 && h.bytes % 4 == 0 ? true : fail("invalid prefill envelope");
+        case Kind::Prefilled:
+            return h.ticket != 0 && h.bytes >= 52 && h.bytes % 4 == 0 ? true : fail("invalid prefill result envelope");
         case Kind::Execute:
             return h.ticket!=0 && h.bytes>=32 && h.bytes%4==0 ? true : fail("invalid execute envelope");
         case Kind::Result:

@@ -104,9 +104,12 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
             if(!send(stream,loaded,deadline(),err)) return false;
             if(!ok || report.status!=ExpertLoadStatus::Loaded) { err=load_error.empty()?"worker control: weights refused":load_error; return false; }
             weights=true;
-        } else if(request.header.kind==Kind::Execute && weights && executor) {
+        } else if((request.header.kind==Kind::Execute || request.header.kind==Kind::Prefill ||
+                   request.header.kind==Kind::PrefillQ8) && weights && executor) {
+            const bool prefill = request.header.kind != Kind::Execute;
             ExpertComputeRequest compute;ExpertComputeResult result;
-            if(!decode_expert_compute(request.payload,compute,err)) return reject(stream,request,Error::Message,err);
+            if(!decode_expert_compute(request.payload,compute,err,prefill,request.header.kind==Kind::PrefillQ8))
+                return reject(stream,request,Error::Message,err);
             std::string detail;bool ok=false;
             try {
                 if(!operation(stream,std::chrono::seconds(30),[&](const std::atomic<bool>& cancel){ok=executor->execute(compute,cancel,result,detail);},err,sample)) return false;
@@ -115,7 +118,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
                 reject(stream,request,Error::Execution,err);
                 err=detail.empty()?"worker control: execution failed":detail;return false;
             }
-            Frame reply{{Kind::Result,0,session,request.header.ticket},encode_expert_result(result)};
+            Frame reply{{prefill ? Kind::Prefilled : Kind::Result,0,session,request.header.ticket},encode_expert_result(result)};
             reply.header.bytes=(uint32_t)reply.payload.size();
             if(!send(stream,reply,deadline(),err)) return false;
         } else return reject(stream,request,Error::Message,err);

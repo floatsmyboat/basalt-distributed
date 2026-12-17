@@ -93,8 +93,11 @@ bool ExpertClient::execute(const ExpertComputeRequest& request,ExpertComputeResu
     out={};
     if(!loaded_ || !validate_expert_compute(request,err)) return fail(err);
     Frame reply;ExpertComputeResult result;
-    if(!exchange(Kind::Execute,Kind::Result,encode_expert_compute(request),reply,std::chrono::seconds(30),err)) return false;
-    if(!decode_expert_result(reply.payload,result,err) || !validate_expert_result(request,result,err)) return fail(err);
+    const bool prefill = !request.weights.empty();
+    const Kind kind = !prefill ? Kind::Execute : request.q8.empty() ? Kind::Prefill : Kind::PrefillQ8;
+    if(!exchange(kind, prefill ? Kind::Prefilled : Kind::Result,
+                 encode_expert_compute(request),reply,std::chrono::seconds(30),err)) return false;
+    if(!decode_expert_result(reply.payload,result,err,prefill) || !validate_expert_result(request,result,err)) return fail(err);
     out=std::move(result);return true;
 }
 bool ExpertClient::ping(const std::vector<uint8_t>& payload,std::string& err) {

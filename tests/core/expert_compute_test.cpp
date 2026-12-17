@@ -1,4 +1,5 @@
 #include "basalt/core/expert_compute.hpp"
+#include "basalt/core/expert_wire.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -23,7 +24,7 @@ int main() {
     }
     for(int mode=0;mode<10;++mode) {
         auto bad=r;
-        if(mode==0) bad.tokens=9;
+        if(mode==0) bad.tokens=kExpertComputeTokens + 1;
         if(mode==1) bad.picks=9;
         if(mode==2) bad.width=0;
         if(mode==3) bad.routes[1].row=0;
@@ -66,5 +67,64 @@ int main() {
     std::fill_n(encoded.begin() + 48 + 3 * 4, 4, 0xff);
     check(!decode_expert_result(encoded,output,err) && output.values.empty(),
           "nonfinite payload after a valid header is rejected transactionally");
+    ExpertComputeRequest prompt;
+    prompt.layer = 20;
+    prompt.width = 5120;
+    prompt.tokens = kExpertPrefillTokens;
+    prompt.picks = 6;
+    prompt.activations.resize(size_t(prompt.tokens) * prompt.width, 0.25f);
+    for (uint32_t token = 0; token < prompt.tokens; ++token) {
+        prompt.routes.push_back({token % 384, token * prompt.picks});
+        prompt.weights.push_back(0.5f);
+    }
+    const auto request = encode_expert_compute(prompt);
+    namespace wire = expert_wire;
+    wire::Header header{wire::Kind::Prefill, (uint32_t)request.size(), {}, 1};
+    header.session[0] = 5;
+    wire::EncodedHeader frame;
+    check(request.size() > wire::kMaxPayload && wire::encode_header(header, frame, err), "large bounded prefill frame");
+    header.kind = wire::Kind::Execute;
+    check(!wire::encode_header(header, frame, err), "decode cannot use the prefill frame cap");
+    header.kind = wire::Kind::Prefill;
+    header.bytes = wire::kMaxPrefillPayload + 4;
+    check(!wire::encode_header(header, frame, err), "prefill cannot exceed its frame cap");
+    check(decode_expert_compute(request, decoded, err, true) && decoded.weights == prompt.weights &&
+          decoded.activations == prompt.activations, "prefill request round trip");
+    check(!decode_expert_compute(request, decoded, err), "decode rejects the prefill payload");
+    auto truncated = request;
+    truncated.resize(truncated.size() - sizeof(float));
+    check(!decode_expert_compute(truncated, decoded, err, true) && decoded.activations.empty(),
+          "truncated prefill request is transactional");
+    prompt.weights.back() = std::numeric_limits<float>::infinity();
+    check(!validate_expert_compute(prompt, err), "nonfinite route weight is invalid");
+    prompt.weights.back() = 0.5f;
+
+    ExpertComputeResult sums;
+    sums.width = prompt.width;
+    sums.gpu_rows = (uint32_t)prompt.routes.size();
+    for (uint32_t token = 0; token < prompt.tokens; ++token) sums.rows.push_back(token);
+    sums.values.resize(prompt.activations.size(), 0.5f);
+    auto partial = encode_expert_result(sums);
+    check(decode_expert_result(partial, output, err, true) && validate_expert_result(prompt, output, err) &&
+          output.values == sums.values, "one per-token partial per worker");
+    check(!decode_expert_result(partial, output, err), "decode rejects the large partial result");
+    sums.rows.back() = 0;
+    check(!decode_expert_result(encode_expert_result(sums), output, err, true), "bad prefill result row coverage");
+    sums.rows.back() = prompt.tokens - 1;
+    sums.cpu_rows = 1;
+    --sums.gpu_rows;
+    check(!validate_expert_result(prompt, sums, err), "prefill result must report all routes ran on GPU");
+    prompt.q8.resize((size_t)expert_prefill_q8_bytes(prompt.width, prompt.tokens), 0x08);
+    prompt.activations.clear();
+    const auto packed = encode_expert_compute(prompt);
+    check(prompt.q8.size() == 5898240 && packed.size() < request.size(), "bounded packed matrix size");
+    check(decode_expert_compute(packed, decoded, err, true, true) &&
+          decoded.weights == prompt.weights && decoded.q8 == prompt.q8 && decoded.activations.empty(),
+          "packed prefill request round trip");
+    check(!decode_expert_compute(packed, decoded, err, true), "FP32 prefill rejects Q8 payload");
+    check(!decode_expert_compute(request, decoded, err, true, true), "packed prefill rejects FP32 payload");
+    check(!decode_expert_compute(packed, decoded, err, false, true), "decode rejects packed activations");
+    prompt.q8.pop_back();
+    check(!validate_expert_compute(prompt, err), "incorrect packed size is invalid");
     std::printf("expert compute codec: %d failures\n",errors);return errors?1:0;
 }

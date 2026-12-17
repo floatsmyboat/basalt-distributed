@@ -259,6 +259,10 @@ bool KernelOps::open_batch(int max_tokens, std::string& err) {
 void KernelOps::close_batch() {
     core::OnDevice here(dev_);
     batch_.reset();
+    if (cluster_prefill_q8_) {
+        cudaFree(cluster_prefill_q8_);
+        cluster_prefill_q8_ = nullptr;
+    }
 }
 
 bool KernelOps::batch_open(std::string& err) const {

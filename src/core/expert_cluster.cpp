@@ -2,6 +2,8 @@
 #include "basalt/core/expert_client.hpp"
 #include <algorithm>
 #include <condition_variable>
+#include <cmath>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -134,9 +136,13 @@ std::unique_ptr<ExpertCluster> ExpertCluster::connect(const std::vector<ExpertWo
     }
     auto cluster=std::unique_ptr<ExpertCluster>(new ExpertCluster);auto& s=*cluster->state_;
     s.coordinator_host=coordinator_host;
+    auto ordered_bindings = bindings;
+    std::sort(ordered_bindings.begin(), ordered_bindings.end(), [](const auto& a, const auto& b) {
+        return a.identity.host < b.identity.host;
+    });
     s.width=catalog.width;s.picks=catalog.picks;
     std::map<uint32_t,size_t> indices;
-    for(const auto& binding:bindings) {
+    for(const auto& binding:ordered_bindings) {
         if(!indices.emplace(binding.identity.host,s.peers.size()).second) {
             err="expert cluster: duplicate bound host";return nullptr;
         }
@@ -190,8 +196,10 @@ bool ExpertCluster::execute(const ExpertComputeRequest& complete,std::vector<flo
         if(request.routes.empty()) {
             request.layer=complete.layer;request.width=complete.width;request.tokens=complete.tokens;request.picks=complete.picks;
             request.activations=complete.activations;
+            request.q8=complete.q8;
         }
         request.routes.push_back(route);
+        if (!complete.weights.empty()) request.weights.push_back(complete.weights[r]);
     }
     s.in_flight=true;
     struct Release {bool& busy;~Release(){busy=false;}} release{s.in_flight};
@@ -206,11 +214,14 @@ bool ExpertCluster::execute(const ExpertComputeRequest& complete,std::vector<flo
         return true;
     });
     if(s.failed) {err=s.error;return false;}
-    std::vector<float> rows((size_t)complete.tokens*complete.picks*complete.width);
-    std::vector<bool> covered(complete.routes.size());
+    const bool prefill = !complete.weights.empty();
+    std::vector<float> rows((size_t)complete.tokens*(prefill ? 1 : complete.picks)*complete.width);
+    std::vector<bool> covered(prefill ? 0 : complete.routes.size());
     for(size_t i=0;i<used.size();++i) if(used[i]) {
         const auto& result=s.peers[i]->result;
-        for(size_t j=0;j<result.rows.size();++j) {
+        if (prefill) {
+            std::transform(rows.begin(), rows.end(), result.values.begin(), rows.begin(), std::plus<float>{});
+        } else for(size_t j=0;j<result.rows.size();++j) {
             const auto r=result.rows[j];
             if(r>=covered.size() || covered[r]) {s.fault("expert cluster: duplicate or foreign result row");err=s.error;return false;}
             covered[r]=true;
@@ -219,6 +230,9 @@ bool ExpertCluster::execute(const ExpertComputeRequest& complete,std::vector<flo
         s.stats.cpu_rows+=result.cpu_rows;s.stats.gpu_rows+=result.gpu_rows;
     }
     for(bool present:covered) if(!present) {s.fault("expert cluster: missing result row");err=s.error;return false;}
+    if (prefill && !std::all_of(rows.begin(), rows.end(), [](float x) { return std::isfinite(x); })) {
+        s.fault("expert cluster: nonfinite combined partial sum");err=s.error;return false;
+    }
     ++s.stats.batches;
     s.stats.wall_us+=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
     out=std::move(rows);return true;

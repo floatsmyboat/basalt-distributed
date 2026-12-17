@@ -16,6 +16,22 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         reopen_plan_ = 0;
     }
     in_prompt_ = r.more;
+    if (m_.cluster_wide_prefill() && (prefill_ || r.n_tokens >= 128)) {
+        std::string err;
+        if (!ensure_positions(r.pos + r.n_tokens, err)) return positions_failed(err);
+        if (!prefill_) prefill_ = make_prefill(m_, *op_[0], stream_on(0), 1024, err);
+        if (!prefill_) return prompt_no_room(err);
+        prefill_->progress = r.progress;
+        prefill_->live = r.live;
+        prefill_->stop = r.stop;
+        if (!prefill_->run(r.tokens, r.n_tokens, r.pos, r.rows_after, hist_, err, r.next_tokens, r.next_n))
+            return prompt_failed(err);
+        kv_valid_ = (int64_t)hist_.size();
+        if (prefill_->left_rows())
+            whole_from_ = std::max(whole_from_, prefillp::whole_from(r.pos + r.n_tokens + r.rows_after, kWindow));
+        if (!r.more) close_prompt_path();
+        return {};
+    }
     if (!m_.cluster_requested() && r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > prefillp::kStepPrompt) {
         std::string err;
         const int batched = r.n_tokens;
@@ -413,6 +429,10 @@ void Session::release_short_prompt() {
 // A short read's workspaces stay for the next one: the tier planned for them.
 void Session::close_prompt_path(bool reset_prompt) {
     if (reset_prompt) in_prompt_ = false;
+    if (m_.cluster_wide_prefill()) {
+        prefill_.reset();
+        return;
+    }
     std::string e;
     core::ExpertTier* t = ops_->expert_tier(e);
     if (!t) return;

@@ -6,6 +6,7 @@
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/log.hpp"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ namespace basalt::models::deepseek41 {
 namespace {
 bool native_worker_spec(const Pack& pack, core::NativeWorkerSpec& spec, std::string& err) {
     const auto& g = pack.geo;
-    spec = {g.n_embd, g.n_ff_exp, g.n_used, g.n_expert, {}};
+    spec = {g.n_embd, g.n_ff_exp, g.n_used, g.n_expert, {}, true};
     for (int l = 0; l < g.n_layers; ++l) {
         const auto& layer = pack.experts[l];
         if (layer.has_per_expert() ||
@@ -91,6 +92,8 @@ model::Result DsModel::connect_cluster() {
     core::ExpertCatalog catalog;
     if (!core::read_expert_cluster(tiers_.expert_cluster, config, err) || !cluster_expert_catalog(pack_, catalog, err))
         return {model::Status::Error, err};
+    if (cluster_wide_prefill_ && !prompt_host_.open(*this, 0, sessions(), false, err))
+        return {model::Status::Error, err};
     cluster_ = core::open_expert_cluster(pack_.file, catalog, config, err);
     if (!cluster_) return {model::Status::Error, err};
     basalt::log::info("basalt deepseek41", "expert cluster admitted %zu workers; coordinator holds no routed expert weights",
@@ -112,6 +115,59 @@ bool KernelOps::ensure_cluster_staging(std::string& err) {
         return false;
     }
     h_x_ = host_activations;
+    return true;
+}
+
+bool KernelOps::routed_experts_batch(int layer, int64_t pos, int tokens, const float* x, const int32_t* ids,
+                                     const float* weights, int picks, float* out, int width, void* stream,
+                                     std::string& err) {
+    if (!m_.cluster_wide_prefill())
+        return LayerOps::routed_experts_batch(layer, pos, tokens, x, ids, weights, picks, out, width, stream, err);
+    if (tokens < 1 || tokens > (int)core::kExpertPrefillTokens) {
+        err = "deepseek41: cluster prefill block exceeds the transport bound";
+        return false;
+    }
+
+    const auto st = (cudaStream_t)stream;
+    auto check = [&](cudaError_t code) {
+        if (code == cudaSuccess) return true;
+        err = std::string("deepseek41: cluster prefill transfer: ") + cudaGetErrorString(code);
+        return false;
+    };
+    core::ExpertComputeRequest request;
+    request.layer = (uint32_t)layer;
+    request.width = (uint32_t)width;
+    request.tokens = (uint32_t)tokens;
+    request.picks = (uint32_t)picks;
+    namespace mmq = basalt::prefill::mmq;
+    const size_t payload = mmq::q8_payload_bytes(tokens, width);
+    if (payload != core::expert_prefill_q8_bytes(request.width, request.tokens)) {
+        err = "deepseek41: prefill wire shape disagrees with MMQ";
+        return false;
+    }
+    if (!cluster_prefill_q8_ && !check(cudaMalloc(&cluster_prefill_q8_, mmq::q8_bytes(core::kExpertPrefillTokens, width))))
+        return false;
+    request.q8.resize(payload);
+    request.weights.resize((size_t)tokens * picks);
+    std::vector<int32_t> host_ids((size_t)tokens * picks);
+    const size_t bytes = (size_t)tokens * width * sizeof(float);
+    mmq::quantize(x, nullptr, cluster_prefill_q8_, m_.pack().experts[(size_t)layer].gu_type,
+                  width, width, tokens, st);
+    if (!check(cudaMemcpyAsync(request.q8.data(), cluster_prefill_q8_, payload, cudaMemcpyDeviceToHost, st)) ||
+        !check(cudaMemcpyAsync(request.weights.data(), weights, request.weights.size() * sizeof(float), cudaMemcpyDeviceToHost, st)) ||
+        !check(cudaMemcpyAsync(host_ids.data(), ids, host_ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, st)) ||
+        !check(core::window_sync::host_sync(st))) {
+        (void)cudaStreamSynchronize(st);
+        return false;
+    }
+    request.routes.reserve(host_ids.size());
+    for (uint32_t row = 0; row < host_ids.size(); ++row)
+        request.routes.push_back({(uint32_t)host_ids[row], row});
+    std::vector<float> partial;
+    if (!m_.cluster()->execute(request, partial, err) ||
+        !check(cudaMemcpyAsync(out, partial.data(), bytes, cudaMemcpyHostToDevice, st)) ||
+        !check(core::window_sync::host_sync(st))) return false;
+    core::progress_beat();
     return true;
 }
 

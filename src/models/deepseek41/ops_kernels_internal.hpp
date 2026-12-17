@@ -193,6 +193,10 @@ public:
     bool attention_batch(int il, int64_t pos0, int n_tokens, const int32_t*, const float* x, float* out, int,
                          void* stream, std::string& err) override;
     bool open_batch(int max_tokens, std::string& err) override;
+    void* cluster_prefill_q8_ = nullptr;
+    bool routed_experts_batch(int layer, int64_t pos, int tokens, const float* x, const int32_t* ids,
+                              const float* weights, int picks, float* out, int width, void* stream,
+                              std::string& err) override;
     void close_batch() override;
     bool batch_open(std::string& err) const;
 

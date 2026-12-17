@@ -1,5 +1,6 @@
 #include "basalt/core/native_expert_worker.hpp"
 #include "basalt/core/expert_store.hpp"
+#include "basalt/core/expert_prefill_worker.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/log.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -96,6 +97,10 @@ public:
             err = "expert worker: weights or geometry unavailable";
             return false;
         }
+        if (!r.weights.empty()) {
+            if (!spec_.gpu_prefill) {err="expert worker: this model does not support GPU prefill";return false;}
+            return prefill_.execute(store_, layouts_[r.layer], r, cancel, out, err);
+        }
         core::ExpertComputeResult result;result.width=r.width;
         result.values.assign(r.routes.size()*r.width,std::numeric_limits<float>::quiet_NaN());
         std::map<uint32_t,core::ExpertResidentBlob> blobs;
@@ -183,6 +188,7 @@ public:
         }
     }
 private:
+    ExpertPrefillWorker prefill_;
     std::array<WaitTotals,2> waits_{};
     NativeWorkerSpec spec_;
     const ExpertStore& store_;

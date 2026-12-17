@@ -124,7 +124,7 @@ public:
             Card& cd = cd_[c];
             cd.ffn = make_prefill_ffn(m_, *op_[c], cap_, err, nc_ > 1 ? c : 0);
             if (!cd.ffn) return false;
-            if (!op_[c]->expert_tier(err)) return false;   // the FFN has it open by now
+            if (!m_.cluster_wide_prefill() && !op_[c]->expert_tier(err)) return false;
             cd.batch_open = op_[c]->open_batch(cap_, err);
             if (!cd.batch_open) return false;
             auto buf = [&](auto*& p, size_t count) {
@@ -652,7 +652,7 @@ private:
             for (size_t il = 0; il < layer_tokens.size(); ++il) layer_tokens[il] = T - (yl > 0 && (int) il >= yl ? cut : 0);
             // the FFNs take their card's layers in its order: card 0's entries are layer 0 up, card 1's the cut up
             const size_t n0 = std::min(layer_tokens.size(), nc_ > 1 ? (size_t) xcut_ : layer_tokens.size());
-            if (cd_[0].ffn && n0 > 0)
+            if (cd_[0].ffn && n0 > 0 && !m_.cluster_wide_prefill())
                 cd_[0].ffn->chunk_layers(std::vector<int>(layer_tokens.begin(), layer_tokens.begin() + (ptrdiff_t) n0));
             if (nc_ > 1 && cd_[1].ffn && layer_tokens.size() > (size_t) xcut_)
                 cd_[1].ffn->chunk_layers(std::vector<int>(layer_tokens.begin() + xcut_, layer_tokens.end()));
@@ -780,7 +780,11 @@ private:
                 } else {
                     router(nx, wf(il, "ffn_gate_inp.weight"), bias, Tf, ra, cd.rlogits, cd.ids, cd.rw, st);
                 }
-                if (cd.ffn) {
+                if (m_.cluster_wide_prefill()) {
+                    if (!op_[card]->routed_experts_batch(il, pos0 + r1, Tf, nx, cd.ids, cd.rw, K,
+                                                       cd.moe, (int)n, st, err) ||
+                        !cd.ffn->shared(il, Tf, nx, cd.sh, st, err)) return fail(err);
+                } else if (cd.ffn) {
                     cd.ffn->prepare_routed(il, Tf, cd.ids, st);
                     if (!cd.ffn->shared(il, Tf, nx, cd.sh, st, err)) return fail(err);
                     if (!cd.ffn->routed(il, Tf, nx, cd.ids, cd.rw, cd.moe, st, err)) return fail(err);

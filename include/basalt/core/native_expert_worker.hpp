@@ -17,6 +17,7 @@ struct NativeWorkerLayer {
 struct NativeWorkerSpec {
     int width = 0, hidden = 0, picks = 0, experts = 0;
     std::vector<NativeWorkerLayer> layers;
+    bool gpu_prefill = false;
 };
 
 std::unique_ptr<ExpertWorkerExecutor> make_native_expert_worker(
