@@ -32,8 +32,8 @@ The coordinator runs attention, owns the KV cache, and routes each token to the 
 
 ## Project status
 
-- **Published work** includes fixed expert placement, native CPU and GPU workers, and cluster telemetry for GLM-5.3-Flash. It has been tested on two Linux hosts with four 16 GB Blackwell GPUs and a dedicated 25 GbE link.
-- **Experiments** include GPU-streamed prefill for DeepSeek V4.1 Flash, 128K retrieval, and two concurrent text sessions. These results are from local prototype builds.
+- **GLM-5.3-Flash** supports fixed expert placement, native CPU and GPU workers, and cluster telemetry. The cluster passed a full 128K context test.
+- **DeepSeek V4.1 Flash** supports GPU-batched distributed prefill, two decode sessions, and image input with compatible model packs. The [benchmark results](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/benchmarks/deepseek-distributed.md) cover storage, throughput, long prompts, and vision on two Linux hosts with four 16 GB Blackwell GPUs and a dedicated 25 GbE link.
 
 The [distributed development branch](https://github.com/floatsmyboat/basalt-distributed/tree/distributed/glm53-experts) contains the published cluster code. See the [expert coordinator guide](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/expert-coordinator.md), [placement configuration](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/expert-placement.md), and [cluster metrics](https://github.com/floatsmyboat/basalt-distributed/blob/distributed/glm53-experts/docs/architecture/cluster-metrics.md) to set up or inspect a cluster.
 
@@ -50,11 +50,7 @@ on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integra
 
 Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakYWw9G6).
 
-<p align="center">
-  <a href="https://github.com/sponsors/jesdga95"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/jesdga"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/jesdga"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+Please consider [donating to the Safe AI for Humanity Foundation](https://givebutter.com/support-safe-ai-for-humanity-30j2lu).
 
 ## Requirements
 
@@ -191,8 +187,7 @@ How a request names a video, and the limits: [video](docs/running.md#video).
   [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [NVIDIA](https://huggingface.co/nvidia)'s NVFP4 checkpoints;
   [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 27B (Apache-2.0); [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
 
-Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) or
-[sponsored](https://github.com/sponsors/jesdga95) the project.
+Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) to or sponsored the project.
 
 ## License
 
