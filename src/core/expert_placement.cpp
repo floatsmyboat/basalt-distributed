@@ -112,7 +112,7 @@ bool plan_experts(const ExpertCatalog& catalog, const std::vector<ExpertHostBudg
     if (!inputs(catalog, hosts, blobs, pools, err)) return false;
     std::vector<ExpertBlob> ordered = catalog.experts;
     std::sort(ordered.begin(), ordered.end(), [](const ExpertBlob& a, const ExpertBlob& b) {
-        return std::tie(a.key.expert, a.key.layer, a.key.set) < std::tie(b.key.expert, b.key.layer, b.key.set);
+        return std::tie(a.priority, a.key.expert, a.key.layer, a.key.set) < std::tie(b.priority, b.key.expert, b.key.layer, b.key.set);
     });
     ExpertPlacement candidate;
     for (const auto& blob : ordered) {

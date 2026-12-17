@@ -638,7 +638,7 @@ size_t sparse_mqa_workspace_floats(int n_tokens, int n_sel) {
 }
 
 void sparse_mqa(const MqaArgs& a, float* workspace, void* stream) {
-    if (a.n_tokens < 1 || a.n_tokens > kAttnMaxTokens) throw std::invalid_argument("sparse_mqa: n_tokens");
+    if (a.n_tokens < 1 || a.n_tokens > 16) throw std::invalid_argument("sparse_mqa: n_tokens");
     if (a.n_sel > 512 || a.n_sel < 0) throw std::invalid_argument("sparse_mqa: n_sel");
     cudaStream_t s = (cudaStream_t) stream;
     const bool sparse = a.sel != nullptr && a.n_sel > 0;

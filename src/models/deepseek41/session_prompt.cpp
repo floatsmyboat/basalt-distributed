@@ -88,7 +88,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (prefill_ && !short_prompt_) close_prompt_path(/*reset_prompt=*/false);
     {
         std::string err;
-        if (!step_prompt_tokens(r.tokens, r.n_tokens, r.pos, r.progress, r.stop, err)) {
+        const bool can_skip = m_.cluster_requested() && m_.tiers().prompt_skip && !drafter_ && dump_dir_.empty() &&
+                              r.rows_after >= 0 && !r.between && !r.yield;
+        const int64_t prompt_end = can_skip ? r.pos + r.n_tokens + r.rows_after : -1;
+        if (!step_prompt_tokens(r.tokens, r.n_tokens, r.pos, r.progress, r.stop, err, prompt_end)) {
             in_prompt_ = false;
             return {model::Status::Error, err};
         }

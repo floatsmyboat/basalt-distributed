@@ -1,6 +1,7 @@
 #include "basalt/core/native_expert_worker.hpp"
 #include "basalt/core/expert_store.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/log.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include <cuda_runtime.h>
@@ -17,8 +18,8 @@ using Clock=std::chrono::steady_clock;
 uint64_t us(Clock::time_point begin) {return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-begin).count();}
 void cu(cudaError_t e) {if(e!=cudaSuccess) throw core::CudaError(cudaGetErrorString(e),(int)e);}
 struct Metadata {
-    unsigned long long ptr[64]{};
-    int32_t start[65]{},count=0,dst[64]{},tok[64]{};
+    unsigned long long ptr[kExpertComputeRows]{};
+    int32_t start[kExpertComputeRows + 1]{},count=0,dst[kExpertComputeRows]{},tok[kExpertComputeRows]{};
 };
 struct Gpu {
     int device=0; cudaStream_t stream=nullptr;
@@ -39,14 +40,28 @@ struct Gpu {
         memory.reserve(5);
         cu(cudaSetDevice(device)); (void)core::device_info(device);
         cu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
-        x=(float*)alloc((size_t)width*8*4); act=alloc(act_bytes*8);scratch=alloc(scratch_bytes);
-        out=(float*)alloc((size_t)width*64*4);meta=(Metadata*)alloc(sizeof(Metadata));
-        cu(cudaHostAlloc((void**)&host,(size_t)width*64*4,cudaHostAllocPortable));
+        x=(float*)alloc((size_t)width*kExpertComputeTokens*sizeof(float));
+        act=alloc(act_bytes*kExpertComputeTokens);scratch=alloc(scratch_bytes);
+        size_t output_bytes=(size_t)width*kExpertComputeRows*sizeof(float);
+        out=(float*)alloc(output_bytes);meta=(Metadata*)alloc(sizeof(Metadata));
+        cu(cudaHostAlloc((void**)&host,output_bytes,cudaHostAllocPortable));
     }
+};
+struct WaitTotals {
+    uint64_t batches=0, cpu_submit_us=0, cpu_finish_us=0, gpu_sync_us=0;
 };
 class Worker final:public core::ExpertWorkerExecutor {
 public:
     Worker(NativeWorkerSpec spec, const ExpertStore& store): spec_(std::move(spec)), store_(store) {}
+    ~Worker() override {
+        for (size_t i=0;i<waits_.size();++i) {
+            const auto& times=waits_[i];
+            if (!times.batches) continue;
+            basalt::log::info("basalt worker", "expert waits %s: batches %llu CPU submit %llu us CPU finish %llu us GPU sync %llu us",
+                i ? "batched" : "single", (unsigned long long)times.batches, (unsigned long long)times.cpu_submit_us,
+                (unsigned long long)times.cpu_finish_us, (unsigned long long)times.gpu_sync_us);
+        }
+    }
     void init() {
         if (spec_.width <= 0 || spec_.width > 16384 || spec_.hidden <= 0 || spec_.picks <= 0 ||
             spec_.picks > (int)kExpertComputePicks || spec_.experts < spec_.picks || spec_.layers.empty())
@@ -96,15 +111,22 @@ public:
         std::map<int,std::vector<size_t>> mapping;
         std::map<int,Metadata> metadata;
         std::vector<uint8_t> quant;
-        std::array<kernels::cpu::ExpertJobMulti,64> jobs{}; int njobs=0;
+        std::array<kernels::cpu::ExpertJobMulti,kExpertComputeRows> jobs{}; int njobs=0;
+        auto& waits=waits_[r.tokens>1];
         const auto drain=[&] {
-            if(cpu_running) {pool_->finish_split_multi_native();cpu_running=false;}
+            if(cpu_running) {
+                const auto started=Clock::now();
+                pool_->finish_split_multi_native();cpu_running=false;
+                waits.cpu_finish_us+=us(started);
+            }
+            const auto started=Clock::now();
             cudaError_t first=cudaSuccess;
             for(const auto& [d,m]:mapping) {
                 auto e=cudaSetDevice(d);
                 if(e==cudaSuccess) e=cudaStreamSynchronize(gpus_.at(d)->stream);
                 if(first==cudaSuccess && e!=cudaSuccess) first=e;
             }
+            waits.gpu_sync_us+=us(started);
             cu(first); // Every other device must drain even when one reports failure.
         };
         try {
@@ -115,10 +137,11 @@ public:
             }
             for(const auto& [expert,blob]:blobs) {
                 if(blob.gpu<0) {
-                    auto& job=jobs[njobs++];job.blob=blob.data;
+                    kernels::cpu::ExpertJobMulti* job=nullptr;
                     for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
-                        job.nact[job.nt]=quant.data()+(size_t)(r.routes[i].row/r.picks)*fmt.act_bytes;
-                        job.out[job.nt]=result.values.data()+i*r.width;++job.nt;++result.cpu_rows;
+                        if(!job || job->nt==kernels::cpu::MAXT) {job=&jobs[njobs++];job->blob=blob.data;}
+                        job->nact[job->nt]=quant.data()+(size_t)(r.routes[i].row/r.picks)*fmt.act_bytes;
+                        job->out[job->nt]=result.values.data()+i*r.width;++job->nt;++result.cpu_rows;
                     }
                 } else {
                     auto& m=metadata[blob.gpu];auto& rows=mapping[blob.gpu];
@@ -130,7 +153,11 @@ public:
                 }
             }
             result.prepare_us=us(begin); const auto submit=Clock::now();
-            if(njobs) cpu_running=pool_->start_split_multi_native(fmt,jobs.data(),njobs);
+            if(njobs) {
+                cpu_running=pool_->start_split_multi_native(fmt,jobs.data(),njobs);
+                waits.cpu_submit_us+=us(submit);
+            }
+            const size_t launch_rows = r.tokens<=8 ? 64 : kExpertComputeRows;
             for(const auto& [d,m]:metadata) {
                 if(cancel.load()) break;
                 auto& gpu=*gpus_.at(d);cu(cudaSetDevice(d));
@@ -138,7 +165,7 @@ public:
                 cu(cudaMemcpyAsync(gpu.meta,&m,sizeof(m),cudaMemcpyHostToDevice,gpu.stream));
                 kernels::native_expert_act_rows(fmt,gpu.x,r.tokens,gpu.act,gpu.stream);
                 kernels::native_expert_grouped(layouts_[r.layer],gpu.meta->ptr,gpu.meta->start,&gpu.meta->count,
-                    gpu.meta->dst,gpu.meta->tok,64,64,gpu.act,gpu.scratch,gpu.out,gpu.stream,m.count);
+                    gpu.meta->dst,gpu.meta->tok,launch_rows,launch_rows,gpu.act,gpu.scratch,gpu.out,gpu.stream,m.count);
                 cu(cudaGetLastError());
                 cu(cudaMemcpyAsync(gpu.host,gpu.out,mapping[d].size()*r.width*4,cudaMemcpyDeviceToHost,gpu.stream));
             }
@@ -148,7 +175,7 @@ public:
                 std::memcpy(result.values.data()+rows[i]*r.width,gpus_.at(d)->host+i*r.width,r.width*4);
             result.total_us=us(begin);
             if(!core::validate_expert_result(r,result,err)) return false;
-            out=std::move(result);return true;
+            ++waits.batches;out=std::move(result);return true;
         } catch(const std::exception& e) {
             err=std::string("expert worker: ")+e.what();
             try {drain();} catch(const std::exception& cleanup) {err+="; drain: ";err+=cleanup.what();}
@@ -156,6 +183,7 @@ public:
         }
     }
 private:
+    std::array<WaitTotals,2> waits_{};
     NativeWorkerSpec spec_;
     const ExpertStore& store_;
     std::vector<kernels::cpu::NativeFmt> formats_;

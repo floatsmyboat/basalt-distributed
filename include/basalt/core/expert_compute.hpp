@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace basalt::core {
-inline constexpr uint32_t kExpertComputeTokens=8,kExpertComputePicks=8,kExpertComputeRows=64;
+inline constexpr uint32_t kExpertComputeTokens=16,kExpertComputePicks=8,kExpertComputeRows=kExpertComputeTokens*kExpertComputePicks;
 struct ExpertRoute { uint32_t expert=0,row=0; };
 struct ExpertComputeRequest {
     uint32_t layer=0,width=0,tokens=0,picks=0;

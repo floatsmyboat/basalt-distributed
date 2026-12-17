@@ -177,7 +177,11 @@ public:
     size_t turn_bytes() const override;
     void turn_regions(std::vector<core::DeviceRegion>& out) const override;
 
-    void turn_restored() override { win_n_ = 0; }
+    void turn_restored() override {
+        win_n_ = 0;
+        skipped_through_layer_ = -1;
+        skipped_until_ = 0;
+    }
     void reset() override;
 
     void begin_token(int64_t, int n_tokens) override {
@@ -195,7 +199,7 @@ public:
     bool compress_batch(int il, int64_t pos0, int n_tokens, const float* x, void* stream, std::string& err) override {
         return ensure_positions(pos0 + n_tokens, err) && batch_open(err) && batch_->compress_only(il, pos0, n_tokens, x, stream, err);
     }
-    bool stage_token(int64_t pos, int T, void* stream, std::string& err) override;
+    bool stage_token(int64_t pos, int T, void* stream, std::string& err, int stop_after_compressor) override;
     void commit_window(int64_t next_pos, void* stream) override;
     bool attention_window(int il, int T, const float* x, float* out, void* stream, std::string& err) override;
 
@@ -358,6 +362,8 @@ private:
     std::vector<void*> cws_l_;                      // [layer] compressor workspace of a window, kept until its commit
     int staged_T_ = 1;
     int win_n_ = 0;
+    int skipped_through_layer_ = -1;
+    int32_t skipped_until_ = 0;
     int64_t win_pos0_ = 0;
     int32_t *dpos_ = nullptr, *ids_ = nullptr, *idn_ = nullptr, *cand_ = nullptr, *cand_n_ = nullptr;
 };

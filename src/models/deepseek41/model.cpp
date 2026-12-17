@@ -671,11 +671,19 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
                             std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
     if (!req.expert_cluster.empty() &&
-        (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One || req.spec != 0 ||
+        (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One ||
          req.sessions != 1 || req.vision || req.route.tail_skip || req.route.prior != 0 ||
          req.ple_io == "ram"))
         return {model::Status::Refused,
-                "deepseek41: expert cluster requires one coordinator GPU, one text session, --spec 0, complete routing and direct Engram reads"};
+                "deepseek41: expert cluster requires one coordinator GPU, one text session, complete routing and direct Engram reads"};
+    if (!req.expert_cluster.empty() && req.spec >= 2 &&
+        (!req.draft || req.spec > kDsparkBlock + 1 ||
+         (req.drafter_device >= 0 && req.drafter_device != req.gpus.cards.front().device)))
+        return {model::Status::Refused,
+                "deepseek41: expert cluster speculation requires DSpark on the coordinator GPU and a window of at most six"};
+    if (req.diag_rows && (req.expert_cluster.empty() || (req.diag_rows != 8 && req.diag_rows != 16)))
+        return {model::Status::Refused, "deepseek41: --diag-rows expects 8 or 16 with expert workers"};
+    prefill_window_ = req.diag_rows == 16 ? 16 : 8;
     if (!req.ple_io.empty() && req.ple_io != "direct" && req.ple_io != "ram")
         return {model::Status::Error, "deepseek41: --ple-io " + req.ple_io + ": direct or ram"};
     std::string err;

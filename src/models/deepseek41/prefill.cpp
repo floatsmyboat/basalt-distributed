@@ -319,16 +319,7 @@ public:
 
     // The first ratio-1 layer when it is the last to own compressed rows and no Engram sits past it, else -1.
     int skip_layer() const {
-        if (!m_.tiers().prompt_skip) return -1;
-        int yl = -1;
-        for (int il = 0; il < g_.n_layers && yl < 0; ++il)
-            if (g_.compress_ratio[(size_t) il] == 1) yl = il;
-        if (yl <= 0) return -1;
-        for (int il = yl; il < g_.n_layers; ++il)
-            if (g_.compress_ratio[(size_t) il] != 1) return -1;
-        for (int l : m_.pack().engram.layers)
-            if (l >= yl) return -1;
-        return yl;
+        return m_.tiers().prompt_skip ? prefillp::prompt_skip_layer(g_.compress_ratio, m_.pack().engram.layers) : -1;
     }
 
     bool run_rows(const int32_t* tokens, const float* embd, int n, int64_t pos0, std::vector<int32_t>& hist,

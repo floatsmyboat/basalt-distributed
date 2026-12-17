@@ -20,6 +20,7 @@ struct ExpertBlob {
     ExpertKey key;
     uint64_t bytes = 0;
     uint64_t file_offset = 0; ///< Absolute offset in the adapter's pack; never a mapped weight pointer.
+    uint32_t priority = UINT32_MAX; ///< Optional measured routing rank for the experiment.
 };
 
 /// File-derived sizes, without device pointers or mapped weight storage.

@@ -3,6 +3,8 @@
 #include "models/deepseek41/ops_kernels_internal.hpp"
 
 #include "basalt/core/expert_cluster.hpp"
+#include "basalt/core/expert_cache.hpp"
+#include "basalt/platform/file.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 
@@ -46,6 +48,19 @@ bool cluster_expert_catalog(const Pack& pack, core::ExpertCatalog& out, std::str
         for (uint32_t expert = 0; expert < (uint32_t)spec.experts; ++expert) {
             catalog.experts.push_back({{core::ExpertSet::Main, layer, expert}, layout.blob_bytes,
                                        pack.experts_range.offset + layout.blob_offset((int)expert)});
+        }
+    }
+    const core::FileRange profile(basalt::platform::install_root() + "/data/profiles/deepseek41-cluster.prof");
+    if (profile.exists()) {
+        std::vector<std::pair<int32_t, int32_t>> ranked;
+        int64_t slots = 0;
+        if (!core::read_expert_profile(core::FileRange(profile.path, 0, profile.size()),
+                                       spec.layers.size(), spec.experts, ranked, slots, err)) return false;
+        for (uint32_t rank = 0; rank < ranked.size(); ++rank) {
+            const auto [layer, expert] = ranked[rank];
+            auto& blob = catalog.experts[(size_t)layer * spec.experts + expert];
+            if (blob.priority != UINT32_MAX) { err = "duplicate expert in cluster profile"; return false; }
+            blob.priority = rank;
         }
     }
     std::sort(ranges.begin(), ranges.end());
