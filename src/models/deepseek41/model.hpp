@@ -209,6 +209,7 @@ private:
     std::array<int, 2> tier_lo_ {0, 0};       ///< the first global layer each card's tier covers
     std::array<int, 2> tier_n_ {0, 0};        ///< the MoE layers each card's tier holds
     model::LoadRequest tiers_;
+    bool open_prompt_host(std::string& err) const;
     model::Result connect_cluster();
     std::unique_ptr<core::ExpertCluster> cluster_;
     mutable PromptHost prompt_host_;   // before the tier: the tier goes first

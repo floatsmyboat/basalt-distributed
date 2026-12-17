@@ -1,6 +1,8 @@
 // src/models/deepseek41/session_prompt.cpp - Session prompt prefill: chunks, images, embeddings, the prompt path open and close, and the feature taps.
 #include "models/deepseek41/session_internal.hpp"
 
+#include "basalt/core/expert_compute.hpp"
+
 namespace basalt::models::deepseek41 {
 
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
@@ -19,7 +21,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (m_.cluster_wide_prefill() && (prefill_ || r.n_tokens >= 128)) {
         std::string err;
         if (!ensure_positions(r.pos + r.n_tokens, err)) return positions_failed(err);
-        if (!prefill_) prefill_ = make_prefill(m_, *op_[0], stream_on(0), 1024, err);
+        if (!prefill_) prefill_ = make_prefill(m_, *op_[0], stream_on(0), core::kExpertPrefillTokens, err);
         if (!prefill_) return prompt_no_room(err);
         prefill_->progress = r.progress;
         prefill_->live = r.live;
@@ -154,9 +156,11 @@ model::Result Session::set_logit_bias(const float* bias) {
 model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows, model::ImageGrid&) {
     std::string err;
     core::OnDevice here(m_.card_device(0));   // the encoder runs on the run's first card
-    core::ExpertTier* t0 = op_[(size_t) 0] ? op_[(size_t) 0]->expert_tier(err) : nullptr;
+    // Workers hold their own experts. The encoder uses the space reserved on the coordinator card.
+    const bool clustered = m_.cluster_requested();
+    core::ExpertTier* t0 = !clustered && op_[0] ? op_[0]->expert_tier(err) : nullptr;
     if (!image_) {   // this slot's image buffers, filled per request
-        image_ = t0 ? m_.prompt_host().take_image() : nullptr;
+        image_ = (clustered || t0) ? m_.prompt_host().take_image() : nullptr;
         if (!image_) return {model::Status::Error, err.empty() ? "deepseek41: no image buffers for this slot" : err};
     }
     vision::Image& img = image_->picture;
@@ -219,6 +223,7 @@ void Session::images_done() {
     vis_borrowed_ = false;
     for (int c = 0; c < nc_; ++c) cudaStreamSynchronize(stream_on(c));
     vis_.reset();
+    if (m_.cluster_requested()) return;
     std::string e;
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(cs_[(size_t) c].dev);
@@ -230,7 +235,8 @@ void Session::images_done() {
 }
 
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid) {
-    if (m_.cluster_requested()) return {model::Status::Refused, "deepseek41: expert cluster supports text prompts"};
+    if (m_.cluster_requested() && !m_.cluster_wide_prefill())
+        return {model::Status::Refused, "deepseek41: expert cluster image prefill requires --diag-rows 1024"};
     if (!prefillp::may_resume(pos, (int64_t) hist_.size(), whole_from_)) return {model::Status::Error, kSkippedRows};
     sync_rewind(pos);
     settle_tier();
@@ -239,19 +245,27 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (!in_prompt_ || pos == 0) forget_tier_use();   // the prompt's first chunk: its topic may differ from the last one's
     reopen_plan_ = 0;
     in_prompt_ = true;   // keep prompt state across text -> image -> text so trailing text chunks do not forget mid-prompt
-    open_prompt_path(n_rows);
-    if (!ensure_positions(pos + n_rows, err)) return positions_failed(err);
-    if (!prefill_ && !make_prefill_fit(n_rows, err)) {
-        err.clear();
-        short_prompt_ = false;
-        lend_tiers(prefill_lend_bytes(n_rows));
-        if (!make_prefill_fit(n_rows, err)) {
+    if (m_.cluster_wide_prefill()) {
+        close_prompt_path(/*reset_prompt=*/false);
+        if (!ensure_positions(pos + n_rows, err)) return positions_failed(err);
+        const int window = std::min(n_rows, (int)core::kExpertPrefillTokens);
+        prefill_ = make_prefill(m_, *op_[0], stream_on(0), window, err);
+        if (!prefill_) return prompt_no_room(err);
+    } else {
+        open_prompt_path(n_rows);
+        if (!ensure_positions(pos + n_rows, err)) return positions_failed(err);
+        if (!prefill_ && !make_prefill_fit(n_rows, err)) {
             err.clear();
-            lend_tiers();
-            if (!make_prefill_fit(n_rows, err)) return prompt_no_room(err);
+            short_prompt_ = false;
+            lend_tiers(prefill_lend_bytes(n_rows));
+            if (!make_prefill_fit(n_rows, err)) {
+                err.clear();
+                lend_tiers();
+                if (!make_prefill_fit(n_rows, err)) return prompt_no_room(err);
+            }
         }
+        if (split_) prefill_->open_split_shares(n_rows);
     }
-    if (split_) prefill_->open_split_shares(n_rows);
     tap_features();
     if (!prefill_->run_embeddings(rows, n_rows, pos, hist_, err)) return prompt_failed(err);
     kv_valid_ = (int64_t) hist_.size();

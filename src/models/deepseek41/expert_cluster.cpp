@@ -94,7 +94,7 @@ model::Result DsModel::connect_cluster() {
     core::ExpertCatalog catalog;
     if (!core::read_expert_cluster(tiers_.expert_cluster, config, err) || !cluster_expert_catalog(pack_, catalog, err))
         return {model::Status::Error, err};
-    if (cluster_wide_prefill_ && !prompt_host_.open(*this, 0, sessions(), false, err))
+    if (cluster_wide_prefill_ && !open_prompt_host(err))
         return {model::Status::Error, err};
     auto cluster = core::open_expert_cluster(pack_.file, catalog, config, err);
     if (!cluster) return {model::Status::Error, err};

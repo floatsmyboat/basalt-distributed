@@ -315,10 +315,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     // after both tiers size) and both can open the shared prompt ring if either keeps experts in the file; warm_token_table
     // runs only once every card's tier reports 0 file-backed experts.
     if (card == 0) {
-        s.host.open = [this](std::string& err) {
-            if (tiers_.vision && !vision_blas().open(err)) return false;
-            return prompt_host_.open(*this, 0, sessions(), tiers_.vision, err);
-        };
+        s.host.open = [this](std::string& err) { return open_prompt_host(err); };
         s.host.bytes = [this] { return prompt_host_.bytes() + (engram_ ? engram_->ram_bytes() : 0); };
     }
     s.host.set_ring = [this](int pieces, std::string& err) {
@@ -331,6 +328,11 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
         if ((split_ram_only_mask_ & all) == all) warm_token_table();
     };
     return s;
+}
+
+bool DsModel::open_prompt_host(std::string& err) const {
+    if (tiers_.vision && !vision_blas().open(err)) return false;
+    return prompt_host_.open(*this, 0, sessions(), tiers_.vision, err);
 }
 
 prefillp::Dims DsModel::prompt_dims() const {
@@ -689,10 +691,10 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
     if (!req.expert_cluster.empty() &&
         (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One ||
-         req.sessions < 1 || req.sessions > 2 || req.vision || req.route.tail_skip || req.route.prior != 0 ||
+         req.sessions < 1 || req.sessions > 2 || req.route.tail_skip || req.route.prior != 0 ||
          req.ple_io == "ram"))
         return {model::Status::Refused,
-                "deepseek41: expert cluster requires one coordinator GPU, one or two text sessions, complete routing and direct Engram reads"};
+                "deepseek41: expert cluster requires one coordinator GPU, one or two sessions, complete routing and direct Engram reads"};
     if (!req.expert_cluster.empty() && req.sessions > 1 && req.spec != 0)
         return {model::Status::Refused, "deepseek41: multiple expert cluster sessions require --spec 0"};
     if (!req.expert_cluster.empty() && req.spec >= 2 &&
@@ -704,6 +706,8 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         (req.diag_rows != 8 && req.diag_rows != 16 && req.diag_rows != 1024)))
         return {model::Status::Refused, "deepseek41: --diag-rows expects 8, 16 or 1024 with expert workers"};
     cluster_wide_prefill_ = req.diag_rows == 1024;
+    if (!req.expert_cluster.empty() && req.vision && !cluster_wide_prefill_)
+        return {model::Status::Refused, "deepseek41: expert cluster vision requires --diag-rows 1024"};
     if (cluster_wide_prefill_ && req.spec >= 2)
         return {model::Status::Refused, "deepseek41: experimental wide cluster prefill requires speculation disabled"};
     prefill_window_ = req.diag_rows == 8 || req.diag_rows == 0 ? 8 : 16;
@@ -711,6 +715,8 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         return {model::Status::Error, "deepseek41: --ple-io " + req.ple_io + ": direct or ram"};
     std::string err;
     if (!open_pack(req.paths.front(), pack_, err)) return {model::Status::Error, "deepseek41: " + err};
+    if (req.vision && pack_.vision.empty())
+        return {model::Status::Refused, "deepseek41: vision requires the model's vision/mmproj section"};
     path_ = req.paths.front();
     cudaGetDevice(&device_);
     const Geometry& g = pack_.geo;
