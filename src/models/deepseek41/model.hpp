@@ -134,7 +134,7 @@ public:
     /// The sessions that will hold a context each.
     int sessions() const { return tiers_.sessions > 0 ? tiers_.sessions : 1; }
     /// Rows of the sessions' batch windows (model::batch_window_rows): every session's window side by side, at most kMaxRows.
-    int batch_rows() const { return deepseek41::window_rows(sessions()); }
+    int batch_rows() const { return cluster_requested() ? kMaxT : deepseek41::window_rows(sessions()); }
     /// What the flags ask of the expert tiers.
     const model::LoadRequest& tiers() const { return tiers_; }
     void set_tiers(const model::LoadRequest& req) { tiers_ = req; }
@@ -225,6 +225,7 @@ private:
     int64_t ctx_ = 0;
     uint64_t context_room_ = 0;
     static int64_t ctxp_default();
+    std::vector<uint8_t> resident_embeddings_;
     int embd_fd_ = -1;
     int experts_fd_ = -1;
     core::RamTable engram_ram_;   // --ple-io ram: the table whole in memory, which the reader below reads

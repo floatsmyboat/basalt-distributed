@@ -630,7 +630,12 @@ private:
             EngramReads* r;
             ~Close() { s->finish_reads(*r); }
         } close_reads{this, &cur};
+        const bool measure_engram = m_.cluster_wide_prefill() && !en.layers.empty() && !embd;
+        ngram::ReaderStats engram_before;
+        if (measure_engram) engram_before = m_.engram_reader().snapshot();
+        double engram_submit_ms = 0;
         if (!en.layers.empty() && !embd) {
+            const auto submit_at = std::chrono::steady_clock::now();
             const uint64_t cur_hash = engram_window_hash(en.hash.n_gram, tokens, T, pos0, hist);
             if (ahead_.pos0 == pos0 && ahead_.T == T && ahead_.hash == cur_hash) {
                 cur = std::move(ahead_);
@@ -641,6 +646,7 @@ private:
                 issue_reads(cur, ahead_, tokens, T, pos0, hist);
             }
             if (next && next_T > 0) issue_reads(ahead_, cur, next, next_T, pos0 + T, hist);
+            engram_submit_ms = ms_since(submit_at, std::chrono::steady_clock::now());
         }
 
         // rows before `cut` stop at layer yl's compressor; with every row before it the chunk ends there
@@ -821,6 +827,17 @@ private:
             timing.wait += elapsed_ms(cd_[(size_t) c].wait_ev[2 * i], cd_[(size_t) c].wait_ev[2 * i + 1]);
         }
         if (chunk_done && !chunk_done(T, pos0, err)) return fail(err);
+        if (measure_engram) {
+            const auto after = m_.engram_reader().snapshot();
+            basalt::log::info("basalt deepseek41",
+                "Engram chunk %lld %d: submit %.3f ms, collect %.3f ms, gpu wait %.3f ms, "
+                "rows %llu, hits %llu, reads %llu, bytes %llu",
+                (long long)pos0, T, engram_submit_ms, (after.wait_us - engram_before.wait_us) / 1000.0,
+                timing.wait, (unsigned long long)(after.requests - engram_before.requests),
+                (unsigned long long)(after.cache_hits - engram_before.cache_hits),
+                (unsigned long long)(after.reads - engram_before.reads),
+                (unsigned long long)(after.bytes - engram_before.bytes));
+        }
         {
             float attn_ms = 0, ffn_ms = 0, all_ms = 0;
             for (int il = 0; il < n_run; ++il) {

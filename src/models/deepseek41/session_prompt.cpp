@@ -29,7 +29,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         kv_valid_ = (int64_t)hist_.size();
         if (prefill_->left_rows())
             whole_from_ = std::max(whole_from_, prefillp::whole_from(r.pos + r.n_tokens + r.rows_after, kWindow));
-        if (!r.more) close_prompt_path();
+        if (!r.more || m_.sessions() > 1) close_prompt_path(/*reset_prompt=*/!r.more);
         return {};
     }
     if (!m_.cluster_requested() && r.n_tokens > 1 && std::max(r.total_tokens, r.n_tokens) > prefillp::kStepPrompt) {

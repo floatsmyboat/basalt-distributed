@@ -5,11 +5,13 @@
 #include "basalt/core/expert_cluster.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/log.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace basalt::models::deepseek41 {
 namespace {
@@ -94,8 +96,30 @@ model::Result DsModel::connect_cluster() {
         return {model::Status::Error, err};
     if (cluster_wide_prefill_ && !prompt_host_.open(*this, 0, sessions(), false, err))
         return {model::Status::Error, err};
-    cluster_ = core::open_expert_cluster(pack_.file, catalog, config, err);
-    if (!cluster_) return {model::Status::Error, err};
+    auto cluster = core::open_expert_cluster(pack_.file, catalog, config, err);
+    if (!cluster) return {model::Status::Error, err};
+
+    const TensorRef* embedding = pack_.find("token_embd.weight");
+    const auto host = std::find_if(config.resources.begin(), config.resources.end(),
+                                  [&](const auto& resource) { return resource.host == config.coordinator_host; });
+    if (!embedding || !embedding->bytes || embedding->bytes > std::numeric_limits<size_t>::max() ||
+        host == config.resources.end())
+        return {model::Status::Error, "deepseek41: invalid resident embedding tensor or coordinator host"};
+    const uint64_t reserve = std::max(host->ram.reserved, platform::ram_reserve());
+    platform::HostMemory memory;
+    if (!platform::host_available_memory(memory) || memory.available < reserve ||
+        embedding->bytes > memory.available - reserve)
+        return {model::Status::Refused, "deepseek41: coordinator RAM reserve cannot admit resident embeddings"};
+    std::vector<uint8_t> rows(static_cast<size_t>(embedding->bytes));
+    if (!platform::pread_all(embd_fd_, rows.data(), embedding->bytes, embedding->offset))
+        return {model::Status::Error, "deepseek41: cannot load resident token embeddings"};
+    if (!platform::host_available_memory(memory) || memory.available < reserve)
+        return {model::Status::Refused, "deepseek41: coordinator RAM reserve lost after embedding load"};
+    resident_embeddings_ = std::move(rows);
+    cluster_ = std::move(cluster);
+    basalt::log::info("basalt deepseek41", "resident token embeddings: bytes=%llu RAM_available=%llu RAM_reserve=%llu",
+                      (unsigned long long)embedding->bytes, (unsigned long long)memory.available,
+                      (unsigned long long)reserve);
     basalt::log::info("basalt deepseek41", "expert cluster admitted %zu workers; coordinator holds no routed expert weights",
                       config.workers.size());
     return {};
@@ -105,10 +129,13 @@ bool KernelOps::ensure_cluster_staging(std::string& err) {
     if (h_x_) return true;
     static_assert(kMaxT <= core::kExpertComputeTokens);
     constexpr unsigned mapped = cudaHostAllocPortable | cudaHostAllocMapped;
+    const size_t result_bytes = kMaxT * (size_t)g_.n_used * g_.n_embd * sizeof(float);
     float* host_activations = nullptr;
     if (!sc_->host((void**)&host_activations, kMaxT * (size_t)g_.n_embd * sizeof(float), mapped) ||
         !sc_->host((void**)&h_ids_, kMaxT * (size_t)g_.n_used * sizeof(int32_t), mapped) ||
-        !sc_->alloc((void**)&ex_rows_, kMaxT * (size_t)g_.n_used * g_.n_embd * sizeof(float)) ||
+        !sc_->alloc((void**)&ex_rows_, result_bytes) ||
+        !sc_->host((void**)&h_rows_, result_bytes, cudaHostAllocPortable) ||
+        cudaEventCreateWithFlags(&cluster_stage_ready_, cudaEventDisableTiming) != cudaSuccess ||
         cudaHostGetDevicePointer((void**)&d_x_host_, host_activations, 0) != cudaSuccess ||
         cudaHostGetDevicePointer((void**)&d_ids_host_, h_ids_, 0) != cudaSuccess) {
         err = "deepseek41: cannot allocate expert cluster staging";
@@ -184,7 +211,7 @@ bool KernelOps::cluster_routed(int layer, int tokens, const float* weights, floa
         err = std::string("deepseek41: expert cluster staging: ") + cudaGetErrorString(result);
         return false;
     };
-    if (!check(core::window_sync::host_sync(st))) return false;
+    if (!check(cluster_stage_status_) || !check(core::window_sync::host_sync(cluster_stage_ready_))) return false;
     const int width = g_.n_embd, picks = g_.n_used;
     core::ExpertComputeRequest request;
     request.layer = (uint32_t)layer;
@@ -196,7 +223,8 @@ bool KernelOps::cluster_routed(int layer, int tokens, const float* weights, floa
         request.routes.push_back({(uint32_t)h_ids_[i], (uint32_t)i});
     std::vector<float> rows;
     if (!cluster->execute(request, rows, err)) return false;
-    if (!check(cudaMemcpyAsync(ex_rows_, rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice, st)))
+    std::copy(rows.begin(), rows.end(), h_rows_);
+    if (!check(cudaMemcpyAsync(ex_rows_, h_rows_, rows.size() * sizeof(float), cudaMemcpyHostToDevice, st)))
         return false;
     if (tokens == 1) {
         RowPtrs ptrs{};

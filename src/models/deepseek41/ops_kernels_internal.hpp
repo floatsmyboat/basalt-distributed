@@ -194,6 +194,8 @@ public:
                          void* stream, std::string& err) override;
     bool open_batch(int max_tokens, std::string& err) override;
     void* cluster_prefill_q8_ = nullptr;
+    cudaEvent_t cluster_stage_ready_ = nullptr;
+    cudaError_t cluster_stage_status_ = cudaErrorNotReady;
     bool routed_experts_batch(int layer, int64_t pos, int tokens, const float* x, const int32_t* ids,
                               const float* weights, int picks, float* out, int width, void* stream,
                               std::string& err) override;
@@ -294,6 +296,14 @@ public:
 
     void stage_ids(int T, const int32_t* ids, void* stream) override {
         copy_words(ids, d_ids_host_, T * g_.n_used, stream);   // after the rows: the host goes on once all of them landed
+        if (cluster_stage_ready_) {
+            cudaStreamCaptureStatus capture{};
+            const auto st = (cudaStream_t)stream;
+            cluster_stage_status_ = cudaStreamIsCapturing(st, &capture);
+            if (cluster_stage_status_ == cudaSuccess)
+                cluster_stage_status_ = cudaEventRecordWithFlags(cluster_stage_ready_, st,
+                    capture == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);
+        }
     }
     bool routed_experts(int il, const float* x, const int32_t* ids, const float* w, float* out, void* stream,
                         std::string& err) override;

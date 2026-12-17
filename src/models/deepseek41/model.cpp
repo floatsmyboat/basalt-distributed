@@ -441,22 +441,39 @@ bool DsModel::embedding_row(int32_t token, float* out, std::string& err) const {
     const bool q8 = t->type == 8;
     const uint64_t q5_block = 176;
     const uint64_t row_bytes = q8 ? n_embd / 32 * 34 : n_embd / 256 * (t->type == 13 ? q5_block : 210);
-    std::vector<uint8_t> row(row_bytes);
-    if (!platform::pread_all(embd_fd_, row.data(), row_bytes, t->offset + (uint64_t) token * row_bytes)) {
-        err = "cannot read the embedding row";
+    if (!row_bytes || row_bytes > t->bytes || (uint64_t)token > (t->bytes - row_bytes) / row_bytes) {
+        err = "embedding row exceeds its packed tensor";
         return false;
     }
-    if (q8) {
-        for (uint64_t b = 0; b < n_embd / 32; ++b) dequantize_q8_0(row.data() + b * 34, out + b * 32);
-    } else if (t->type == 13) {
-        for (uint64_t b = 0; b < n_embd / 256; ++b) dequantize_q5_K(row.data() + b * q5_block, out + b * 256);
+    const uint64_t offset = (uint64_t)token * row_bytes;
+    std::vector<uint8_t> file_row;
+    const uint8_t* row = nullptr;
+    if (!resident_embeddings_.empty()) {
+        if (resident_embeddings_.size() != t->bytes) {
+            err = "coordinator token embeddings are unavailable";
+            return false;
+        }
+        row = resident_embeddings_.data() + offset;
     } else {
-        for (uint64_t b = 0; b < n_embd / 256; ++b) dequantize_q6_K(row.data() + b * 210, out + b * 256);
+        file_row.resize(row_bytes);
+        if (!platform::pread_all(embd_fd_, file_row.data(), row_bytes, t->offset + offset)) {
+            err = "cannot read the embedding row";
+            return false;
+        }
+        row = file_row.data();
+    }
+    if (q8) {
+        for (uint64_t b = 0; b < n_embd / 32; ++b) dequantize_q8_0(row + b * 34, out + b * 32);
+    } else if (t->type == 13) {
+        for (uint64_t b = 0; b < n_embd / 256; ++b) dequantize_q5_K(row + b * q5_block, out + b * 256);
+    } else {
+        for (uint64_t b = 0; b < n_embd / 256; ++b) dequantize_q6_K(row + b * 210, out + b * 256);
     }
     return true;
 }
 
 void DsModel::warm_token_table() const {
+    if (!resident_embeddings_.empty()) return;
     if (const TensorRef* t = pack_.find("token_embd.weight")) platform::advise_willneed(embd_fd_, t->offset, t->bytes);
 }
 
@@ -672,10 +689,12 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
     if (!req.expert_cluster.empty() &&
         (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One ||
-         req.sessions != 1 || req.vision || req.route.tail_skip || req.route.prior != 0 ||
+         req.sessions < 1 || req.sessions > 2 || req.vision || req.route.tail_skip || req.route.prior != 0 ||
          req.ple_io == "ram"))
         return {model::Status::Refused,
-                "deepseek41: expert cluster requires one coordinator GPU, one text session, complete routing and direct Engram reads"};
+                "deepseek41: expert cluster requires one coordinator GPU, one or two text sessions, complete routing and direct Engram reads"};
+    if (!req.expert_cluster.empty() && req.sessions > 1 && req.spec != 0)
+        return {model::Status::Refused, "deepseek41: multiple expert cluster sessions require --spec 0"};
     if (!req.expert_cluster.empty() && req.spec >= 2 &&
         (!req.draft || req.spec > kDsparkBlock + 1 ||
          (req.drafter_device >= 0 && req.drafter_device != req.gpus.cards.front().device)))

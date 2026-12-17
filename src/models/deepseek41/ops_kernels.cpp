@@ -6,6 +6,8 @@ namespace basalt::models::deepseek41 {
 KernelOps::~KernelOps() {
     core::OnDevice here(dev_);
     batch_.reset();
+    if (cluster_stage_ready_) cudaEventDestroy(cluster_stage_ready_);
+    if (cluster_prefill_q8_) cudaFree(cluster_prefill_q8_);
     for (cudaEvent_t e : br_ev_)
         if (e) cudaEventDestroy(e);
     for (cudaStream_t s : br_)
