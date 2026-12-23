@@ -8,6 +8,7 @@
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -37,13 +38,13 @@ struct Gpu {
         if(stream) cudaStreamDestroy(stream);
     }
     void* alloc(size_t bytes) {void* p=nullptr; cu(cudaMalloc(&p,bytes));memory.push_back(p);return p;}
-    void init(int width,size_t act_bytes,size_t scratch_bytes) {
+    void init(int width,size_t act_bytes,size_t scratch_bytes,size_t max_rows) {
         memory.reserve(5);
         cu(cudaSetDevice(device)); (void)core::device_info(device);
         cu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         x=(float*)alloc((size_t)width*kExpertComputeTokens*sizeof(float));
         act=alloc(act_bytes*kExpertComputeTokens);scratch=alloc(scratch_bytes);
-        size_t output_bytes=(size_t)width*kExpertComputeRows*sizeof(float);
+        size_t output_bytes=(size_t)width*max_rows*sizeof(float);
         out=(float*)alloc(output_bytes);meta=(Metadata*)alloc(sizeof(Metadata));
         cu(cudaHostAlloc((void**)&host,output_bytes,cudaHostAllocPortable));
     }
@@ -51,6 +52,9 @@ struct Gpu {
 struct WaitTotals {
     uint64_t batches=0, cpu_submit_us=0, cpu_finish_us=0, gpu_sync_us=0;
 };
+size_t row_capacity(size_t rows) {
+    return std::max(size_t{64}, std::bit_ceil(rows));
+}
 class Worker final:public core::ExpertWorkerExecutor {
 public:
     Worker(NativeWorkerSpec spec, const ExpertStore& store): spec_(std::move(spec)), store_(store) {}
@@ -69,6 +73,7 @@ public:
             throw std::runtime_error("unsupported worker geometry");
         formats_.resize(spec_.layers.size());
         layouts_.resize(spec_.layers.size());
+        const size_t max_rows = row_capacity(kExpertComputeTokens * (size_t)spec_.picks);
         size_t act = 0, scratch = 0;
         for (size_t i = 0; i < spec_.layers.size(); ++i) {
             const auto& layer = spec_.layers[i];
@@ -81,12 +86,12 @@ public:
                                                         spec_.hidden, layer.swiglu_limit);
             if (layouts_[i].bytes != layer.bytes) throw std::runtime_error("expert layout mismatch");
             act = std::max(act, kernels::native_expert_act_bytes(formats_[i]));
-            scratch = std::max(scratch, kernels::native_expert_scratch_bytes(layouts_[i], kExpertComputeRows));
+            scratch = std::max(scratch, kernels::native_expert_scratch_bytes(layouts_[i], max_rows));
         }
         if (!act || !scratch) throw std::runtime_error("no routed expert layouts");
         for(const auto& p:store_.plan().pools) {
             if(p.gpu<0) pool_=std::make_unique<kernels::cpu::ExpertPool>(kernels::cpu::start_pool_workers(0,false,kernels::cpu::PoolAffinity::All),kernels::cpu::PoolAffinity::All);
-            else {auto gpu=std::make_unique<Gpu>(p.gpu);gpu->init(spec_.width,act,scratch);gpus_.emplace(p.gpu,std::move(gpu));}
+            else {auto gpu=std::make_unique<Gpu>(p.gpu);gpu->init(spec_.width,act,scratch,max_rows);gpus_.emplace(p.gpu,std::move(gpu));}
         }
     }
     bool execute(const core::ExpertComputeRequest& r,const std::atomic<bool>& cancel,core::ExpertComputeResult& out,std::string& err) override {
@@ -162,7 +167,7 @@ public:
                 cpu_running=pool_->start_split_multi_native(fmt,jobs.data(),njobs);
                 waits.cpu_submit_us+=us(submit);
             }
-            const size_t launch_rows = r.tokens<=8 ? 64 : kExpertComputeRows;
+            const size_t launch_rows = row_capacity(r.tokens * (size_t)r.picks);
             for(const auto& [d,m]:metadata) {
                 if(cancel.load()) break;
                 auto& gpu=*gpus_.at(d);cu(cudaSetDevice(d));

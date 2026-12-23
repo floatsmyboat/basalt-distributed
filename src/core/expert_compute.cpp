@@ -14,7 +14,7 @@ bool shape(uint32_t width,uint64_t rows) {
 }
 bool prefill_shape(uint32_t width, uint32_t tokens, uint32_t picks, uint32_t rows) {
     return width && width <= 16384 && tokens && tokens <= kExpertPrefillTokens && picks &&
-           picks <= kExpertComputePicks && rows && rows <= tokens * picks &&
+           picks <= kExpertPrefillPicks && rows && rows <= tokens * picks &&
            20 + uint64_t(rows) * 12 + uint64_t(tokens) * width * 4 <= expert_wire::kMaxPrefillPayload;
 }
 struct Reader {
@@ -47,7 +47,7 @@ void append_floats(std::vector<uint8_t>& bytes, const std::vector<float>& values
 bool validate_expert_compute(const ExpertComputeRequest& r,std::string& err) {
     const bool prefill = !r.weights.empty();
     const bool valid = prefill
-        ? r.routes.size() <= kExpertPrefillTokens * kExpertComputePicks && r.weights.size() == r.routes.size() &&
+        ? r.routes.size() <= kExpertPrefillTokens * kExpertPrefillPicks && r.weights.size() == r.routes.size() &&
           prefill_shape(r.width, r.tokens, r.picks, (uint32_t)r.routes.size())
         : r.tokens >= 1 && r.tokens <= kExpertComputeTokens && r.picks >= 1 && r.picks <= kExpertComputePicks &&
           shape(r.width, r.routes.size()) && r.routes.size() <= uint64_t(r.tokens) * r.picks;
@@ -128,7 +128,7 @@ bool decode_expert_result(const std::vector<uint8_t>& b,ExpertComputeResult& out
     r.total_us=in.get(8);r.prepare_us=in.get(8);r.submit_us=in.get(8);r.drain_us=in.get(8);
     r.cpu_rows=(uint32_t)in.get(4);r.gpu_rows=(uint32_t)in.get(4);
     const bool valid = prefill ? prefill_shape(r.width, rows, 1, rows) && !r.cpu_rows &&
-                       r.gpu_rows >= 1 && r.gpu_rows <= uint64_t(rows) * kExpertComputePicks
+                       r.gpu_rows >= 1 && r.gpu_rows <= uint64_t(rows) * kExpertPrefillPicks
         : shape(r.width,rows) && uint64_t(r.cpu_rows)+r.gpu_rows==rows;
     if(!valid || b.size()!=48+uint64_t(rows)*4+uint64_t(rows)*r.width*4)
         return fail(err,"malformed result length or counts");

@@ -37,8 +37,9 @@ The shared serving loop reserves eight slots within the configured context; its 
 budget is the configured count minus eight.
 
 The coordinator binds pack, metadata, catalog and ownership identities before loading workers concurrently.
-Each worker has one connection and I/O thread. A complete block of at most eight tokens/eight picks is
-split by authoritative host and dispatched concurrently. Replies retain global token/pick row IDs and must
+Each worker has one connection and I/O thread. A complete block of routed tokens is split by authoritative
+host and dispatched concurrently. The native protocol allows up to 16 tokens and 16 picks per token
+within its payload budget. Replies retain global token/pick row IDs and must
 match each request exactly. A complete output matrix is published only after every participating worker
 has succeeded; unselected workers receive no Execute. GLM uploads the returned native rows and uses its
 unchanged sum and shared-expert addition. Both prompt and decode use this bounded native path.

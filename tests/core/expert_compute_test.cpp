@@ -25,7 +25,7 @@ int main() {
     for(int mode=0;mode<10;++mode) {
         auto bad=r;
         if(mode==0) bad.tokens=kExpertComputeTokens + 1;
-        if(mode==1) bad.picks=9;
+        if(mode==1) bad.picks=kExpertComputePicks + 1;
         if(mode==2) bad.width=0;
         if(mode==3) bad.routes[1].row=0;
         if(mode==4) bad.routes[1].expert=0;
@@ -67,6 +67,33 @@ int main() {
     std::fill_n(encoded.begin() + 48 + 3 * 4, 4, 0xff);
     check(!decode_expert_result(encoded,output,err) && output.values.empty(),
           "nonfinite payload after a valid header is rejected transactionally");
+
+    ExpertComputeRequest hy4;
+    hy4.layer = 1;
+    hy4.width = 1536;
+    hy4.tokens = kExpertComputeTokens;
+    hy4.picks = 16;
+    hy4.activations.resize(size_t(hy4.width) * hy4.tokens, 0.25f);
+    ExpertComputeResult hy4_result;
+    hy4_result.width = hy4.width;
+    for (uint32_t row = 0; row < hy4.tokens * hy4.picks; ++row) {
+        hy4.routes.push_back({row, row});
+        hy4_result.rows.push_back(row);
+    }
+    hy4_result.gpu_rows = (uint32_t)hy4_result.rows.size();
+    hy4_result.values.resize(hy4_result.rows.size() * hy4.width, 0.5f);
+    const auto hy4_request = encode_expert_compute(hy4);
+    const auto hy4_response = encode_expert_result(hy4_result);
+    check(decode_expert_compute(hy4_request, decoded, err) &&
+          encode_expert_compute(decoded) == hy4_request, "HY4 16-pick native request round trip");
+    check(decode_expert_result(hy4_response, output, err) &&
+          validate_expert_result(hy4, output, err) && output.values == hy4_result.values,
+          "HY4 result includes all 256 route IDs under the native payload limit");
+    hy4.weights.resize(hy4.routes.size(), 0.5f);
+    check(!validate_expert_compute(hy4, err) &&
+          !decode_expert_compute(encode_expert_compute(hy4), decoded, err, true),
+          "weighted wide prefill keeps its existing eight-pick limit");
+
     ExpertComputeRequest prompt;
     prompt.layer = 20;
     prompt.width = 5120;

@@ -85,7 +85,7 @@ struct Device {
     void init(int width, int hidden) {
         OnDevice here(index);
         allocations.reserve(20);
-        const size_t count = kExpertPrefillTokens * kExpertComputePicks;
+        const size_t count = kExpertPrefillTokens * kExpertPrefillPicks;
         check(cudaStreamCreateWithFlags(&compute, cudaStreamNonBlocking));
         check(cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking));
         mmq_context = std::make_unique<mmq::Context>();

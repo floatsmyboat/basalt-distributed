@@ -5,8 +5,11 @@
 #include <vector>
 
 namespace basalt::core {
-inline constexpr uint32_t kExpertComputeTokens=16,kExpertComputePicks=8,kExpertComputeRows=kExpertComputeTokens*kExpertComputePicks;
+inline constexpr uint32_t kExpertComputeTokens = 16;
+inline constexpr uint32_t kExpertComputePicks = 16;
+inline constexpr uint32_t kExpertComputeRows = kExpertComputeTokens * kExpertComputePicks;
 inline constexpr uint32_t kExpertPrefillTokens = 1024;
+inline constexpr uint32_t kExpertPrefillPicks = 8;
 /// MMQ q8_1 wire shape: 128 activation codes and 16 scale/sum bytes, with the input padded to 512 values.
 inline constexpr uint64_t expert_prefill_q8_bytes(uint32_t width, uint32_t tokens) {
     return ((uint64_t(width) + 511) / 512) * 4 * 144 * tokens;
