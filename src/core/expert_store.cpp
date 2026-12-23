@@ -24,6 +24,9 @@ bool check(cudaError_t e,const char* operation,std::string& err) {
     err=std::string("expert store: ")+operation+": "+cudaGetErrorString(e); return false;
 }
 }
+// The resident RAM pool is registered in slices of this size, whole huge pages.
+constexpr uint64_t kRamSlice=1ull<<30;
+
 struct ExpertStore::Impl {
     std::string path;
     ExpertLoadPlan plan;
@@ -59,9 +62,10 @@ struct ExpertStore::Impl {
             if(huge) platform::advise_hugepages_waiting(memory[i],ram[i].capacity());
             back_ram(memory[i],bytes);
         }
-        std::vector<uint64_t> starts;
-        for(const auto& entry:plan.entries) if(entry.pool==i) starts.push_back(entry.offset);
-        pins[i]=pin_ram_slices(ram[i],ram_pin_slices(std::move(starts),ram[i].capacity(),platform::system_page_size(),1ull<<30));
+        std::vector<uint64_t> bounds;
+        for(uint64_t at=0;at<ram[i].capacity();at+=kRamSlice) bounds.push_back(at);
+        bounds.push_back(ram[i].capacity());
+        pins[i]=pin_ram_slices(ram[i],bounds);
         if(pins[i].registered_bytes>=bytes) return true;
         err="expert store: resident RAM pin: "+pins[i].refused;
         return false;
@@ -85,7 +89,9 @@ ExpertResidentBlob ExpertStore::expert(ExpertKey key) const {
     const auto found=impl_->lookup.find(key);
     if(!ready() || found==impl_->lookup.end()) return {};
     const auto& entry=impl_->plan.entries[found->second];
-    return {impl_->memory[entry.pool]+entry.offset,entry.bytes,impl_->plan.pools[entry.pool].gpu};
+    const int32_t gpu=impl_->plan.pools[entry.pool].gpu;
+    const uint64_t next=kRamSlice-entry.offset%kRamSlice;
+    return {impl_->memory[entry.pool]+entry.offset,entry.bytes,gpu,gpu<0 && next<entry.bytes?next:0};
 }
 bool ExpertStore::load(const std::atomic<bool>& cancel,ExpertLoadReport& report,std::string& err) {
     auto& m=*impl_;

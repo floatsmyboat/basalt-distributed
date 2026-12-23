@@ -184,7 +184,9 @@ struct Device {
                     addresses.blob[j] = source;
                 } else {
                     auto* target = slot.blobs + (size_t)j * slot.stride;
-                    check(cudaMemcpyAsync(target, source, layout.bytes, cudaMemcpyHostToDevice, copy));
+                    const size_t split = group.blob.split;
+                    if (split) check(cudaMemcpyAsync(target, source, split, cudaMemcpyHostToDevice, copy));
+                    check(cudaMemcpyAsync(target + split, source + split, layout.bytes - split, cudaMemcpyHostToDevice, copy));
                     addresses.blob[j] = target;
                 }
                 max_rows = std::max(max_rows, group.routes.size());

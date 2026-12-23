@@ -63,8 +63,9 @@ private:
 
 RamPin pin_ram(const RamAllocation& allocation, const std::vector<uint64_t>& bounds, bool mapped,
                const uint8_t** device = nullptr);
-/// Pins ordinary memory with one registration per slice of `bounds` (ram_pin_slices) instead of one for the whole: a
-/// card copies at full rate only from the first 4 GiB of a registration. No copy may span two slices.
+/// Pins ordinary memory with one registration per slice of `bounds` instead of one for the whole: a card copies huge
+/// pages at full rate only from a registration that starts on one, and only from its first 4 GiB. No copy may span two
+/// slices.
 RamPin pin_ram_slices(const RamAllocation& allocation, const std::vector<uint64_t>& bounds);
 std::vector<RamPin> pin_ram_spans(const std::vector<RamAllocation>& allocations, bool mapped);
 

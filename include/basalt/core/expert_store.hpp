@@ -4,7 +4,12 @@
 #include <memory>
 
 namespace basalt::core {
-struct ExpertResidentBlob {const uint8_t* data=nullptr; uint64_t bytes=0; int32_t gpu=-1;};
+struct ExpertResidentBlob {
+    const uint8_t* data=nullptr;
+    uint64_t bytes=0;
+    int32_t gpu=-1;
+    uint64_t split=0; ///< RAM: where a new registration starts inside the blob, 0 for nowhere. No copy may cross it.
+};
 
 class ExpertWeightLoader {
 public:

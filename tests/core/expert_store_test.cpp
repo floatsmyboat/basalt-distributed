@@ -1,11 +1,56 @@
 #include "basalt/core/expert_store.hpp"
 #include "loader_test_fixture.hpp"
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 using namespace basalt::core;
 using namespace loader_test;
+// A pool larger than one registration: the expert that lies across two reaches a card whole when it is copied in two parts.
+void split_expert() {
+    constexpr uint64_t bytes=(400ull<<20)+2048, around=1ull<<20;
+    std::vector<uint8_t> payload(2*around);
+    for(size_t i=0;i<payload.size();++i) payload[i]=(uint8_t)(i*31+i/4096);
+    const auto path=(std::filesystem::current_path()/"expert_split_test.bin").string();
+    {
+        std::ofstream file(path,std::ios::binary);
+        file.seekp((1ll<<30)-(int64_t)around);
+        file.write((const char*)payload.data(),(std::streamsize)payload.size());
+    }
+    std::filesystem::resize_file(path,3*bytes);
+    ExpertCatalog catalog;
+    ExpertPlacement placement;
+    for(uint32_t i=0;i<3;++i) {
+        catalog.experts.push_back({{ExpertSet::Main,0,i},bytes,i*bytes});
+        placement.owners.push_back({{ExpertSet::Main,0,i},{0,-1}});
+    }
+    ExpertLoadPlan plan;
+    std::string err;
+    check(expert_load_plan(3*bytes,catalog,{{0,{2ull<<30,0},{}}},placement,0,plan,err),"split load plan");
+    std::atomic<bool> cancel{false};
+    ExpertLoadReport report;
+    ExpertStore store(path,plan);
+    check(store.load(cancel,report,err),err.c_str());
+    check(!store.expert(catalog.experts[0].key).split && !store.expert(catalog.experts[1].key).split,"an expert inside one registration has no split");
+    const auto blob=store.expert(catalog.experts[2].key);
+    check(blob.split==(1ull<<30)-2*bytes && (uintptr_t)(blob.data+blob.split)%(2ull<<20)==0,"a registration starts on a huge page");
+    void* card=nullptr;
+    check(cudaMalloc(&card,payload.size())==cudaSuccess,"card memory");
+    if(card && blob.split) {
+        const auto* cut=blob.data+blob.split;
+        check(cudaMemcpy(card,cut-around,around,cudaMemcpyHostToDevice)==cudaSuccess &&
+              cudaMemcpy((uint8_t*)card+around,cut,around,cudaMemcpyHostToDevice)==cudaSuccess,"both parts copy to a card");
+        std::vector<uint8_t> actual(payload.size());
+        check(cudaMemcpy(actual.data(),card,actual.size(),cudaMemcpyDeviceToHost)==cudaSuccess && actual==payload,"the split expert arrives whole");
+    }
+    cudaFree(card);
+    store.unload();
+    std::filesystem::remove(path);
+}
+
 int main() {
     if(!has_device()) return 77;
+    split_expert();
     TestFile file(24ull<<20);
     ExpertCatalog catalog{{{{ExpertSet::Main,3,0},(8ull<<20)+17,4099},
                            {{ExpertSet::Main,3,1},65536,9ull<<20},
