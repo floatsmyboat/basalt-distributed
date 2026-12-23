@@ -36,6 +36,7 @@ int main() {
             if(plan.pools[entry.pool].gpu<0) {
                 cudaPointerAttributes attributes{};
                 check(cudaPointerGetAttributes(&attributes,pointer)==cudaSuccess && attributes.type==cudaMemoryTypeHost,"RAM is page locked");
+                check(((uintptr_t)pointer-entry.offset)%(2ull<<20)==0,"a RAM pool starts on a 2 MiB page");
                 std::memcpy(actual.data(),pointer,actual.size());
             } else check(cudaMemcpy(actual.data(),pointer,actual.size(),cudaMemcpyDeviceToHost)==cudaSuccess,"full GPU readback");
             check(!std::memcmp(actual.data(),file.bytes.data()+entry.file_offset,actual.size()),"full assigned payload equals source");

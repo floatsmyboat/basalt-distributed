@@ -7,31 +7,10 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
-#include <algorithm>
 #include <chrono>
-#include <thread>
-#include <vector>
 
 namespace basalt::core {
 namespace {
-
-// Backs every page of a fresh region: one write per 4 KiB, on a few threads.  The memory is then taken, whatever
-// reads the free RAM next.
-void back_pages(uint8_t* p, uint64_t bytes) {
-    constexpr uint64_t kPage = 4096, kSlice = 64ull << 20;
-    const uint64_t slices = (bytes + kSlice - 1) / kSlice;
-    const unsigned hw = std::thread::hardware_concurrency();
-    const unsigned n = (unsigned) std::min<uint64_t>({8, slices, hw > 0 ? hw : 1});
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < n; ++t)
-        pool.emplace_back([=] {
-            for (uint64_t s = t; s < slices; s += n) {
-                const uint64_t end = std::min(bytes, (s + 1) * kSlice);
-                for (uint64_t off = s * kSlice; off < end; off += kPage) p[off] = 0;
-            }
-        });
-    for (std::thread& t : pool) t.join();
-}
 
 double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -64,7 +43,7 @@ bool RamTable::open(const std::string& path, uint64_t offset, uint64_t bytes, co
     }
     data_ = static_cast<uint8_t*>(p);
     bytes_ = bytes;
-    back_pages(data_, bytes);
+    back_ram(data_, bytes);
     std::string held_how = "huge pages the OS never pages out";
     if (backing == platform::RegionBacking::LargePages) {
         held_ = true;

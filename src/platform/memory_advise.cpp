@@ -414,6 +414,15 @@ void advise_hugepages(void* p, uint64_t bytes) {
 #endif
 }
 
+void advise_hugepages_waiting(void* p, uint64_t bytes) {
+#if defined(_WIN32)
+    (void) p;
+    (void) bytes;
+#else
+    if (p != nullptr && bytes > 0) (void) madvise(p, (size_t) bytes, MADV_HUGEPAGE);
+#endif
+}
+
 void advise_no_hugepages(void* p, uint64_t bytes) {
 #if defined(_WIN32)
     (void) p;

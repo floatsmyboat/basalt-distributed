@@ -43,6 +43,8 @@ void free_aligned(void* p);
 /// both `enabled` and `defrag` are `always`, any unbudgeted tail receives MADV_NOHUGEPAGE so default faults do not
 /// stall either.
 void advise_hugepages(void* p, uint64_t bytes);
+/// The same hint for all of [p, p + bytes) whatever the defrag policy, for a fill that may wait on reclaim and compaction.
+void advise_hugepages_waiting(void* p, uint64_t bytes);
 /// The opposite hint: base pages for [p, p + bytes) whatever the system default (MADV_NOHUGEPAGE on Linux; no-op on
 /// Windows).
 void advise_no_hugepages(void* p, uint64_t bytes);

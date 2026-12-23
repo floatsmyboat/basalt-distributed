@@ -22,7 +22,8 @@ struct ExpertLiveMemory {
     int32_t gpu = -1;
     uint64_t available = 0;
 };
-/// Maximum Copy-only staging of the shared loader, plus metadata/thread/verification headroom.
+/// Maximum Copy-only staging of the shared loader, plus metadata/thread/verification headroom and the unused rest of
+/// the RAM pool's last 2 MiB page.
 inline constexpr uint64_t kExpertLoadStartupRam = 512ull << 20;
 bool expert_load_plan(uint64_t file_bytes, const ExpertCatalog& catalog,
                        const std::vector<ExpertHostBudget>& hosts, const ExpertPlacement& placement,

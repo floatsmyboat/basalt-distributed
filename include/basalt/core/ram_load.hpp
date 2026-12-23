@@ -63,6 +63,9 @@ private:
 
 RamPin pin_ram(const RamAllocation& allocation, const std::vector<uint64_t>& bounds, bool mapped,
                const uint8_t** device = nullptr);
+/// Pins ordinary memory with one registration per slice of `bounds` (ram_pin_slices) instead of one for the whole: a
+/// card copies at full rate only from the first 4 GiB of a registration. No copy may span two slices.
+RamPin pin_ram_slices(const RamAllocation& allocation, const std::vector<uint64_t>& bounds);
 std::vector<RamPin> pin_ram_spans(const std::vector<RamAllocation>& allocations, bool mapped);
 
 /// Keeps [base, base + bytes) of backed host memory that the CPU reads (an n-gram table: RamTable) in physical memory. Where the driver's registration is unbounded it page-locks the range, which no locked-memory limit
@@ -176,6 +179,9 @@ inline uint64_t pinned_cache_keep(uint64_t keep, uint64_t unpinnable) {
 /// Memory a pin takes whole large pages of: aligned to and padded to 2 MiB.
 uint64_t ram_padded(uint64_t bytes);
 uint8_t* alloc_ram(uint64_t bytes, bool huge = true);
+
+/// Backs every page of a fresh region on a few threads.  The memory is then taken, whatever reads the free RAM next.
+void back_ram(void* base, uint64_t bytes);
 
 /// Whether `bytes` of memory filled before its pin would take pages from the CMA pageblocks: the kernel serves movable
 /// faults from them once their free pages outnumber the free pages outside them.  The pin moves every such page out,

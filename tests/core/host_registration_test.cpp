@@ -137,6 +137,20 @@ int main() {
         roundtrip(allocations[i].data(), (size_t) allocations[i].bytes(), cards);
         unpin_ram(allocations[i].data(), pins[i]);
     }
+    {
+        // A tier that cards copy from takes one registration per slice, although the driver would accept the whole.
+        RamAllocation tier;
+        require(tier.allocate(2 * chunk, false), "allocate sliced tier");
+        std::memset(tier.data(), 0x2a, 2 * chunk);
+        const RamPin slices = pin_ram_slices(tier, {0, chunk, tier.capacity()});
+        require(slices.sliced && slices.slices == 2 && slices.registered_bytes == tier.capacity() && slices.refused.empty(),
+                "tier was not registered slice by slice");
+        for (int i = 0; i < 2; ++i) roundtrip(tier.data() + i * chunk, chunk, cards);
+        unpin_ram(tier.data(), slices);
+        ck(cudaGetLastError());
+        ck(cudaHostRegister(tier.data(), tier.capacity(), cudaHostRegisterPortable));
+        ck(cudaHostUnregister(tier.data()));   // every slice was released
+    }
     const auto* at = allocations[0].data();
     RamAllocation moved = std::move(allocations[0]);
     require(!allocations[0].data() && moved.data() == at, "allocation move copied or lost the span");

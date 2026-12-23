@@ -3,6 +3,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/core/ram_load.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
@@ -26,20 +27,44 @@ bool check(cudaError_t e,const char* operation,std::string& err) {
 struct ExpertStore::Impl {
     std::string path;
     ExpertLoadPlan plan;
-    std::vector<uint8_t*> memory;
+    std::vector<uint8_t*> memory;   ///< each pool's base, in `ram` or on its device
+    std::vector<RamAllocation> ram;
+    std::vector<RamPin> pins;
     std::map<ExpertKey,size_t> lookup;
     bool ready=false;
-    Impl(std::string p,ExpertLoadPlan s):path(std::move(p)),plan(std::move(s)),memory(plan.pools.size(),nullptr) {
+    Impl(std::string p,ExpertLoadPlan s):path(std::move(p)),plan(std::move(s)),memory(plan.pools.size(),nullptr),
+        ram(plan.pools.size()),pins(plan.pools.size()) {
         for(size_t i=0;i<plan.entries.size();++i) lookup.emplace(plan.entries[i].key,i);
     }
     void release() noexcept {
         ready=false;
         for(size_t i=0;i<memory.size();++i) if(memory[i]) {
             const int gpu=plan.pools[i].gpu;
-            if(gpu<0) cudaFreeHost(memory[i]);
-            else if(cudaSetDevice(gpu)==cudaSuccess) cudaFree(memory[i]);
+            if(gpu<0) {
+                unpin_ram(memory[i],pins[i]);
+                pins[i]={};
+                ram[i].reset();
+            } else if(cudaSetDevice(gpu)==cudaSuccess) cudaFree(memory[i]);
             memory[i]=nullptr;
         }
+    }
+    // Cards copy experts out of this memory for every wide block, and copy faster from huge pages.  A pinned page keeps
+    // its size, so the fill comes first, and its faults may wait for the kernel to make huge pages: a load can.
+    bool allocate_ram(size_t i,std::string& err) {
+        const uint64_t bytes=plan.pools[i].bytes;
+        const bool huge=!pin_reaches_cma(bytes);
+        if(!ram[i].allocate(bytes,true,huge)) {err="expert store: resident RAM allocation: out of memory";return false;}
+        memory[i]=ram[i].data();
+        if(!ram[i].allocation_pinned()) {
+            if(huge) platform::advise_hugepages_waiting(memory[i],ram[i].capacity());
+            back_ram(memory[i],bytes);
+        }
+        std::vector<uint64_t> starts;
+        for(const auto& entry:plan.entries) if(entry.pool==i) starts.push_back(entry.offset);
+        pins[i]=pin_ram_slices(ram[i],ram_pin_slices(std::move(starts),ram[i].capacity(),platform::system_page_size(),1ull<<30));
+        if(pins[i].registered_bytes>=bytes) return true;
+        err="expert store: resident RAM pin: "+pins[i].refused;
+        return false;
     }
     std::vector<ExpertLiveMemory> snapshot() const {
         std::vector<ExpertLiveMemory> out{{-1,platform::pinnable_memory()}};
@@ -109,8 +134,7 @@ bool ExpertStore::load(const std::atomic<bool>& cancel,ExpertLoadReport& report,
         for(size_t i=0;i<m.plan.pools.size();++i) {
             const auto& pool=m.plan.pools[i];
             if(pool.gpu<0) {
-                if(!check(cudaSetDevice(primary),"RAM allocation device",err) ||
-                   !check(cudaHostAlloc((void**)&m.memory[i],(size_t)pool.bytes,cudaHostAllocPortable),"resident RAM allocation",err)) return finish(false);
+                if(!check(cudaSetDevice(primary),"RAM allocation device",err) || !m.allocate_ram(i,err)) return finish(false);
             } else if(!check(cudaSetDevice(pool.gpu),"weight allocation device",err) ||
                       !check(cudaMalloc((void**)&m.memory[i],(size_t)pool.bytes),"resident GPU allocation",err)) return finish(false);
             sample();

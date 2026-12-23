@@ -149,7 +149,7 @@ const uint8_t* ram_pin_alias(const std::vector<uint64_t>& starts,
 
 namespace {
 RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const std::vector<uint64_t>& bounds,
-                        bool mapped, const uint8_t** device, uint64_t remaining = ~uint64_t(0)) {
+                        bool mapped, const uint8_t** device, uint64_t remaining = ~uint64_t(0), bool whole = true) {
     RamPin p;
     if (device) *device = nullptr;
     uint64_t allowance = 0;
@@ -182,7 +182,7 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
         return false;
     };
     const uint8_t* alias = nullptr;
-    if (bytes && !p.capped && register_range(0, bytes, alias)) {
+    if (whole && bytes && !p.capped && register_range(0, bytes, alias)) {
         p.registered_bytes = bytes;
         if (device) *device = alias;
     } else if (bytes && bounds.size() >= 2) {
@@ -319,6 +319,23 @@ uint8_t* alloc_ram(uint64_t bytes, bool huge) {
     return p;
 }
 
+void back_ram(void* base, uint64_t bytes) {
+    constexpr uint64_t kPage = 4096, kSlice = 64ull << 20;
+    auto* p = static_cast<uint8_t*>(base);
+    const uint64_t slices = (bytes + kSlice - 1) / kSlice;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned n = (unsigned) std::min<uint64_t>({8, slices, hw > 0 ? hw : 1});
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < n; ++t)
+        pool.emplace_back([=] {
+            for (uint64_t s = t; s < slices; s += n) {
+                const uint64_t end = std::min(bytes, (s + 1) * kSlice);
+                for (uint64_t off = s * kSlice; off < end; off += kPage) p[off] = 0;
+            }
+        });
+    for (std::thread& t : pool) t.join();
+}
+
 bool pin_reaches_cma(uint64_t bytes, const platform::HostMemory& m) {
     // A CMA area below this moves too few huge pages at the pin to stall it; the tier keeps its huge pages.
     constexpr uint64_t kCmaFloor = 256ull << 20;
@@ -430,6 +447,12 @@ RamPin pin_ram(const RamAllocation& allocation, const std::vector<uint64_t>& bou
         return p;
     }
     return pin_ram(allocation.data(), allocation.capacity(), allocation.bytes(), bounds, mapped, device);
+}
+
+RamPin pin_ram_slices(const RamAllocation& allocation, const std::vector<uint64_t>& bounds) {
+    if (!allocation.data() || allocation.allocation_pinned()) return pin_ram(allocation, bounds, false);
+    return pin_ram_bounded(allocation.data(), allocation.capacity(), allocation.bytes(), bounds, false, nullptr,
+                           ~uint64_t(0), /*whole=*/false);
 }
 
 std::vector<RamPin> pin_ram_spans(const std::vector<RamAllocation>& allocations, bool mapped) {
