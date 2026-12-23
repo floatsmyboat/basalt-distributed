@@ -63,6 +63,7 @@ Session::~Session() {
 
 bool Session::init(std::string& err) {
     const core::OnDevice on(m_.device());
+    use_graphs_ = m_.flags().expert_cluster.empty();
     if (g_.n_used > kMaxUsed) {
         err = "the pack routes " + std::to_string(g_.n_used) + " experts a token, more than the windows hold";
         return false;

@@ -109,7 +109,7 @@
   },
   "engineFlags": {
    "properties": {
-    "expert-cluster": {"type": ["string", "number"], "description": "Distributed expert workers for GLM and DeepSeek with one coordinator GPU. DeepSeek requires uniform native expert formats per layer. Use `--spec 0` with wide prefill and two DeepSeek sessions."},
+    "expert-cluster": {"type": ["string", "number"], "description": "Distributed expert workers for GLM, DeepSeek and HY4-Flash with one coordinator GPU. DeepSeek requires uniform native expert formats per layer. Use `--spec 0` for HY4-Flash and for DeepSeek with wide prefill and two sessions."},
     "expert-profile": {"type": ["string", "number"], "description": "Which experts start in VRAM."},
     "tokens": {"type": ["string", "number"], "description": "The prompt as token ids."},
     "tokens-file": {"type": ["string", "number"], "description": "The prompt as token ids."},

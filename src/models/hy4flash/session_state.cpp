@@ -65,7 +65,13 @@ void Session::kv_room_take() {
     }
 }
 
-Session::ExpertCounts Session::expert_counts() const { return core::tier_counts(tiers()); }
+Session::ExpertCounts Session::expert_counts() const {
+    if (const auto* cluster = m_.cluster()) {
+        const auto counts = cluster->stats();
+        return {0, (int64_t)(counts.cpu_rows + counts.gpu_rows), (int64_t)counts.gpu_rows, 0};
+    }
+    return core::tier_counts(tiers());
+}
 
 std::vector<Session::CardExperts> Session::experts_by_card() const { return core::tier_cards(tiers()); }
 

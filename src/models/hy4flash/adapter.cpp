@@ -10,6 +10,7 @@
 #include "basalt/program/json_scan.hpp"
 #include "basalt/program/options.hpp"
 #include "models/hy4flash/dfly.hpp"   // DFLY HOOK
+#include "models/hy4flash/expert_cluster.hpp"
 #include "models/hy4flash/meta.hpp"
 #include "models/hy4flash/model.hpp"
 
@@ -93,6 +94,18 @@ public:
     std::string validate(const GgufFile& g) const override { return validate_meta(g); }
     model::ModelDesc describe(const GgufFile& g) const override { return describe_meta(g); }
     std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<Hy4Model>(); }
+    model::Result expert_catalog(const std::string& path, core::ExpertCatalog& out) const override {
+        out = {};
+        Pack pack;
+        std::string err;
+        if (!open_pack(path, pack, err) || !cluster_expert_catalog(pack, out, err))
+            return {model::Status::Error, err};
+        return {};
+    }
+    std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(
+        const std::string& path, const core::ExpertStore& store, std::string& err) const override {
+        return make_expert_worker(path, store, err);
+    }
 
     // the routing order of the experts: decode routing over prose, code, conversation, structured output and agent turns
     std::vector<std::string> shipped_profiles(const std::string& key) const override {
@@ -135,7 +148,8 @@ public:
             basalt::log::error("basalt hy4flash", "--ple-io %s: direct (the default) or ram", o.ple_io.c_str());
             return 2;
         }
-        dfly_finish_flags(o);
+        if (!o.expert_cluster.empty() && !o.spec_given) o.spec = 0;
+        else dfly_finish_flags(o);
         int top_k = 0;
         if (o.route.tail_skip != 0 || o.route.prior != 0.0f) {   // the routed experts per token, from the pack
             core::ModelFile file;

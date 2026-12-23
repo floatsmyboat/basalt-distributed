@@ -5,6 +5,7 @@
 #pragma once
 
 #include "basalt/model/batch_rows.hpp"
+#include "basalt/core/expert_cluster.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/pooled_kv.hpp"
 #include "basalt/core/ram_table.hpp"
@@ -95,6 +96,7 @@ public:
     /// staging and workspaces. Sessions hold only their conversation's state. One per card of a layer split.
     std::shared_ptr<void>& forward_scratch(int card = 0) const { return scratch_[(size_t) card]; }
     const model::LoadRequest& flags() const { return flags_; }
+    core::ExpertCluster* cluster() const { return cluster_.get(); }
     const std::string& path() const { return path_; }
     /// The pack, opened read-only through the file cache.
     int fd() const { return fd_; }
@@ -136,6 +138,7 @@ public:
     ImageEncoder& encoder() const { return vis_; }
 
 private:
+    std::unique_ptr<core::ExpertCluster> cluster_;
     // ---- gpu-mode split: the layer split's hooks (model/split_hooks.hpp)
     model::SplitSpec split_spec(const model::GpuCards& c) const override;
     bool split_place(const model::SplitCut& cut, const std::vector<int>& devices, std::string& err) override;

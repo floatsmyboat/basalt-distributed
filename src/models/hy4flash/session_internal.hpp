@@ -439,6 +439,7 @@ private:
     }
     bool ensure_tier(std::string& err);
     bool moe(int l, int R, std::string& err, bool fuse_tail = false);
+    bool moe_cluster(int layer, int rows, std::string& err);
     void moe_head(int l, int R, bool prompt);
     void moe_tail(int l, int R);
 

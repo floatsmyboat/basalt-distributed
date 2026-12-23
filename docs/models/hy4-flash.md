@@ -34,6 +34,21 @@ drafter. Precision figures: [precision](../precision/hy4-flash.md#hybrid-k-quant
 | Official [Hy4-flash-NVFP4](https://huggingface.co/jesdga/Hy4-flash-Basalt) | NVFP4 / NVFP4 | 147.8 GiB | 77.8 GiB (85.4 tot.) | 128 GB (96 GB tight) |
 | [25L-Q4_K / 16L-Q3_K](https://huggingface.co/florian862-art/Hy4-flash-Hybrid-Q4_K-Q3_K-Basalt) | Q4_K / Q3_K | 139.7 GiB | 71.0 GiB (78.2 tot.) | 96 GB (64 GB with SSD spill or 2-GPU `--peer-exclusive`) |
 
+## Distributed serving
+
+Use matching packs and [resource snapshots](../architecture/expert-placement.md) on the coordinator
+and each worker. Run `basalt plan-experts --model PACK --resources RESOURCES` to check capacity
+before loading. Keep the coordinator GPU out of the worker budgets so it can hold dense weights, KV
+and prompt buffers. The shipped expert profile ranks the 41 routed layers when present. All workers
+and the coordinator should use the same installation and profile.
+
+Start a `basalt worker` on each host as described in the [expert coordinator guide](../architecture/expert-coordinator.md).
+On the coordinator, run `basalt serve PACK --expert-cluster CLUSTER --gpu 0 --spec 0 --ple-io direct`.
+The distributed path uses one coordinator GPU, text input, full routing and plain decode. Workers
+run up to 16 routed experts per token in native FP32 request windows during both prefill and decode.
+The coordinator weights the returned latent rows and reads the Engram table from its local pack.
+Use a local NVMe copy for Engram reads and the [cluster metrics](../architecture/cluster-metrics.md) for worker activity.
+
 ## Architecture
 
 The `hy4flash` architecture (code in `src/models/hy4flash`): 42 layers over four identity hyper-connection streams.

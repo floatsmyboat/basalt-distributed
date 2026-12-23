@@ -51,17 +51,19 @@ bool Session::build_scratch(Scratch& sc, std::string& err) {
         }
     }
     // the prompt path's experts: two staged launches (blobs, rows and bounds), the pairs' outputs, and the quantised rows
-    const size_t stride = m_.expert_stride();
-    for (Scratch::Staged& b : sc.stage) {
-        b.blobs = (uint8_t*) alloc(stride * kStageExperts + expert_past(), ok);
-        if (ok) cudaMemset(b.blobs + stride * kStageExperts, 0, expert_past());
-        b.tok = (int32_t*) alloc((size_t) kLaunchRows * 4, ok);
-        b.bounds = (int32_t*) alloc((kStageExperts + 1) * 4, ok);
-        b.w_gu = (const void**) alloc((size_t) kStageExperts * sizeof(void*), ok);
-        b.w_dn = (const void**) alloc((size_t) kStageExperts * sizeof(void*), ok);
+    if (m_.flags().expert_cluster.empty()) {
+        const size_t stride = m_.expert_stride();
+        for (Scratch::Staged& b : sc.stage) {
+            b.blobs = (uint8_t*) alloc(stride * kStageExperts + expert_past(), ok);
+            if (ok) cudaMemset(b.blobs + stride * kStageExperts, 0, expert_past());
+            b.tok = (int32_t*) alloc((size_t) kLaunchRows * 4, ok);
+            b.bounds = (int32_t*) alloc((kStageExperts + 1) * 4, ok);
+            b.w_gu = (const void**) alloc((size_t) kStageExperts * sizeof(void*), ok);
+            b.w_dn = (const void**) alloc((size_t) kStageExperts * sizeof(void*), ok);
+        }
+        sc.xq1 = alloc(mmq::q8_bytes(kLaunchRows, g_.n_latent), ok);
+        sc.xq2 = alloc(mmq::q8_bytes(kLaunchRows, g_.n_ff_exp), ok);
     }
-    sc.xq1 = alloc(mmq::q8_bytes(kLaunchRows, g_.n_latent), ok);
-    sc.xq2 = alloc(mmq::q8_bytes(kLaunchRows, g_.n_ff_exp), ok);
     sc.heads_ids = (int32_t*) alloc(((size_t) max_heads_ * kAttRows + kMmqTile) * 4, ok);
     sc.heads_bounds = (int32_t*) alloc((size_t) (max_heads_ + 1) * 4, ok);
     sc.rowptr_d = (const float**) alloc(kLookupK * sizeof(void*), ok);
@@ -180,14 +182,15 @@ bool Session::make_bufs(Bufs& b, int R, std::string& err, uint64_t* count) {
     b.meta_h = (int32_t*) pin((int64_t) g_.n_layers * b.steps * 4 * A);
     // gate/up products of the dense layer (A rows of n_ff), of the shared expert (R rows of the expert width) and of a prompt
     // launch (up to kLaunchRows, never more than R * n_used pairs in this chunk); the SwiGLU outputs likewise
-    const int64_t launch_rows = std::min<int64_t>(kLaunchRows, (int64_t) R * g_.n_used);
+    const bool local_experts = m_.flags().expert_cluster.empty();
+    const int64_t launch_rows = local_experts ? std::min<int64_t>(kLaunchRows, (int64_t) R * g_.n_used) : 0;
     int64_t gu_n = std::max<int64_t>({2 * (int64_t) A * g_.n_ff, 2 * (int64_t) R * g_.n_ff_exp, 2 * launch_rows * g_.n_ff_exp});
     const int64_t h_n = std::max<int64_t>({(int64_t) A * g_.n_ff, (int64_t) R * g_.n_ff_exp, launch_rows * g_.n_ff_exp});
-    const bool fp4_geom = R >= kFp4MinRows && g_.n_expert <= 512 &&
+    const bool fp4_geom = local_experts && R >= kFp4MinRows && g_.n_expert <= 512 &&
                           (g_.n_latent == 1536 || g_.n_latent == 2048 || g_.n_latent == 2304 || g_.n_latent == 2816) &&
                           (g_.n_ff_exp == 512 || g_.n_ff_exp == 1152 || g_.n_ff_exp == 1536) &&
                           (g_.n_latent % 256) == 0 && ((2 * g_.n_ff_exp) % 256) == 0;
-    const size_t pair_rows_b = (size_t) R * g_.n_used * g_.n_latent * 4;
+    const size_t pair_rows_b = local_experts ? (size_t) R * g_.n_used * g_.n_latent * 4 : 0;
     if (fp4_geom) {
         const int64_t np = (int64_t) R * g_.n_used;
         const size_t out_b = ((size_t) np * std::max(g_.n_ff_exp, g_.n_latent) * 2 + 255) & ~(size_t) 255;
@@ -219,9 +222,12 @@ bool Session::make_bufs(Bufs& b, int R, std::string& err, uint64_t* count) {
     const int64_t eraw_row = m_.pack().engram.present ? (int64_t) m_.pack().engram.n_cols() * m_.pack().engram.row_values : 0;
     b.erows = f((int64_t) A * g_.n_embd); b.ekv = f((int64_t) A * 5 * E); b.evalid = f(A);
     b.eraw = eraw_row > 0 ? (uint8_t*) f(((int64_t) A * eraw_row + 3) / 4) : nullptr;
-    b.pair_rows = f((int64_t) R * g_.n_used * g_.n_latent);
-    b.pair_map = (int32_t*) f((int64_t) R * g_.n_used); // the identity maps are the ids of MMQ products: a tile reads the ids of its 128 columns, past the last row of the product
-    b.pair_ident = (int32_t*) f((int64_t) R * g_.n_used + kMmqTile);
+    if (local_experts) {
+        b.pair_rows = f((int64_t) R * g_.n_used * g_.n_latent);
+        b.pair_map = (int32_t*) f((int64_t) R * g_.n_used);
+        // An MMQ tile reads the IDs of all 128 columns, including padding after the last row.
+        b.pair_ident = (int32_t*) f((int64_t) R * g_.n_used + kMmqTile);
+    }
     b.mmq_ident = (int32_t*) f(A + kMmqTile);
     if (eraw_row > 0) {
         float* d_eraw_f = nullptr;
@@ -321,7 +327,7 @@ bool Session::make_bufs(Bufs& b, int R, std::string& err, uint64_t* count) {
     }
     if (basalt::prefill::mmq::built()) {
         basalt::prefill::mmq::iota(b.mmq_ident, A + kMmqTile, nullptr);
-        basalt::prefill::mmq::iota(b.pair_ident, (int64_t) R * g_.n_used + kMmqTile, nullptr);
+        if (b.pair_ident) basalt::prefill::mmq::iota(b.pair_ident, (int64_t) R * g_.n_used + kMmqTile, nullptr);
     }
     cudaDeviceSynchronize();
     return true;

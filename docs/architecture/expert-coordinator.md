@@ -8,6 +8,9 @@ holds no duplicate main expert weights. The normal serving loop and local startu
 [Distributed DeepSeek](../models/deepseek41.md#distributed-serving) uses the same worker setup. Its
 prefill, image input and two-slot configuration are covered in the model guide.
 
+[Distributed HY4-Flash](../models/hy4-flash.md#distributed-serving) uses native workers for the routed
+latent experts and reads the Engram table on the coordinator.
+
 The configuration names a [resource snapshot](expert-placement.md) and exactly one numeric IPv4 endpoint
 per resource host. `coordinator_host` identifies the worker on the coordinator machine, so its physical
 GPUs appear once in the cluster view. Paths are UTF-8; the resources path is relative to the process working directory.
@@ -30,7 +33,8 @@ The coordinator's primary GPU needs its own weight/cache/scratch capacity; exclu
 capacity in the snapshot. Workers independently enforce live admission and retain their reserves.
 The coordinator retains packed token embeddings in host RAM after the workers load, with live checks
 that preserve its configured RAM reserve. Rows use the same host dequantization as the local file path.
-An admitted distributed request reads no model weights from storage; storage is needed during startup.
+Workers read their expert weights during startup and keep them resident. Model-specific tables, such
+as HY4's Engram, may still require coordinator storage reads during a request.
 The coordinator allocates its requested context's caches, constructs the forward pass and reserves a
 bounded window before startup succeeds. Wider prompts also pass the existing live window admission.
 The shared serving loop reserves eight slots within the configured context; its usable prompt/output

@@ -18,6 +18,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "models/hy4flash/context_policy.hpp"
+#include "models/hy4flash/expert_cluster.hpp"
 
 #include <cuda_runtime.h>
 
@@ -376,6 +377,12 @@ program::VramReserve Hy4Model::vram_reserve() const {
 model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,
                              std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (req.paths.empty()) return {model::Status::Error, "hy4flash: no model path"};
+    if (!req.expert_cluster.empty() &&
+        (req.gpus.cards.size() > 1 || req.draft || req.spec >= 2 || req.vision ||
+         req.route.tail_skip != 0 || req.route.prior != 0.0f)) {
+        return {model::Status::Error,
+                "hy4flash: expert cluster requires one coordinator GPU, text, plain decode and full routing"};
+    }
     if (!req.ple_io.empty() && req.ple_io != "direct" && req.ple_io != "ram")
         return {model::Status::Error, "hy4flash: --ple-io " + req.ple_io + ": direct or ram"};
     std::string err;
@@ -726,6 +733,16 @@ model::Result Hy4Model::attach(const model::LoadRequest&, std::vector<std::uniqu
     if (dfly_) {   // the drafts' head screen, made from the head the reads placed
         OnDevice here(card_device(head_card()));
         if (!dfly_->pack_screen(nullptr, err)) return {model::Status::Error, "hy4flash: " + err};
+    }
+    if (!flags_.expert_cluster.empty()) {
+        core::ExpertClusterConfig config;
+        core::ExpertCatalog catalog;
+        if (!core::read_expert_cluster(flags_.expert_cluster, config, err) ||
+            !cluster_expert_catalog(pack_, catalog, err))
+            return {model::Status::Error, "hy4flash: " + err};
+        cluster_ = core::open_expert_cluster(pack_.file, catalog, config, err);
+        if (!cluster_) return {model::Status::Error, "hy4flash: " + err};
+        basalt::log::info("basalt hy4flash", "expert cluster admitted %zu workers", config.workers.size());
     }
     return {};
 }

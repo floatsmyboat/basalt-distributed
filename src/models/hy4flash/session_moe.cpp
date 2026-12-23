@@ -58,7 +58,7 @@ bool Session::ffn(int l, int R, std::string& err, bool fuse_tail) {
 // The expert tier, opened by the first session while the model starts and shared by the rest: the sessions run one at a
 // time over the same pinned rows. With a split, every card gets the tier of its own layers, opened on its own device.
 bool Session::ensure_tier(std::string& err) {
-    if (tier_) return true;
+    if (tier_ || !m_.flags().expert_cluster.empty()) return true;
     const int card = card_;
     Hy4Model::SharedTier& shared = m_.shared_tier(card);
     constexpr unsigned kMapped = cudaHostAllocPortable | cudaHostAllocMapped;
@@ -98,7 +98,7 @@ bool Session::ensure_tier(std::string& err) {
 // routed experts in groups of up to 8 rows (the tier places them: the card's slots and the second cards' on the GPUs, the rest
 // on the CPU), then routed_up.
 bool Session::moe(int l, int R, std::string& err, bool fuse_tail) {
-    const int E = g_.n_embd, K = g_.n_used, L = g_.n_latent;
+    const int L = g_.n_latent;
     const int tl = l - tier_lo_c_;   // the tier's layer
     const ExpertLayer& el = m_.pack().experts[(size_t) l];
     kernels::NativeExpertLayout lay = kernels::native_expert_layout(el.gu_type, el.d_type, L, g_.n_ff_exp);
@@ -106,15 +106,11 @@ bool Session::moe(int l, int R, std::string& err, bool fuse_tail) {
         err = "layer " + std::to_string(l) + "'s expert blob size does not match the layout";
         return false;
     }
-    bk::RouterArgs ra;
-    ra.n_expert = g_.n_expert;
-    ra.n_embd = E;
-    ra.k = K;
-    ra.weight_scale = g_.expert_scale;
-    ra.gate = bk::RouterGate::Sigmoid;
     const bool prompt = !win(R) && basalt::prefill::mmq::built();
     moe_head(l, R, prompt);
-    if (prompt) {
+    if (m_.cluster()) {
+        if (!moe_cluster(l, R, err)) return false;
+    } else if (prompt) {
         if (!moe_prompt(l, tl, R, lay, err)) return false;
     } else if (!bsegs_.empty()) {   // a batch window's rows in one group
         if (!moe_group(l, tl, lay, 0, R, err)) return false;
@@ -155,7 +151,7 @@ void Session::moe_head(int l, int R, bool prompt) {
             bk::route_tail_skip(ids_ + (size_t) g0 * K, rw_ + (size_t) g0 * K, ra.held, std::min(kMaxWindow, R - g0) * K, K,
                                 lossy_->route_tail_skip(), g_.n_expert, lossy_->route_counts(), stream_);
     const bool fp4_head_skip = prompt && fp4_all_main(l, R);
-    if (prompt && hid_pin_ && !fp4_head_skip) {   // overlap router ids D2H on high-priority ids_st_ with routed_down + quantize(xlat_) + shared expert
+    if (prompt && hid_pin_ && !fp4_head_skip && !m_.cluster()) {   // overlap router ids D2H on high-priority ids_st_ with routed_down + quantize(xlat_) + shared expert
         cudaEventRecord(ids_ev_, stream_);
         cudaStreamWaitEvent(ids_st_, ids_ev_, 0);
         cudaMemcpyAsync(hid_pin_, ids_, (size_t) R * K * 4, cudaMemcpyDeviceToHost, ids_st_);
@@ -196,7 +192,7 @@ void Session::moe_head(int l, int R, bool prompt) {
     } else {
         quant_n(R);
         gemm_n(wrd, xlat_, L, R);
-        if (!prompt) publish(0, bsegs_.empty() ? std::min(kMaxWindow, R) : R);   // a batch window's rows in one group
+        if (!prompt && !m_.cluster()) publish(0, bsegs_.empty() ? std::min(kMaxWindow, R) : R);
         if (win(R) && q8p_pair(wsg, wsu)) {
             q8p_mmvq_pair(wsg, wsu, xq_n_, sg, g_.n_ff_exp, su, g_.n_ff_exp, E, R);
         } else {
@@ -204,7 +200,7 @@ void Session::moe_head(int l, int R, bool prompt) {
             gemm_n(wsu, su, g_.n_ff_exp, R);
         }
     }
-    if (prompt && xq_lat_ && !fp4_head_skip) {
+    if (prompt && xq_lat_ && !fp4_head_skip && !m_.cluster()) {
         const ExpertLayer& el = m_.pack().experts[(size_t) l];
         mmq::quantize(xlat_, nullptr, xq_lat_, el.gu_type, L, L, R, stream_);
     }
