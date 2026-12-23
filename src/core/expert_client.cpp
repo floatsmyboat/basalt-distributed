@@ -89,16 +89,14 @@ bool ExpertClient::load(ExpertLoadReport& out,std::string& err) {
     }
     loaded_=true;return true;
 }
-bool ExpertClient::execute(const ExpertComputeRequest& request,ExpertComputeResult& out,std::string& err) {
-    out={};
-    if(!loaded_ || !validate_expert_compute(request,err)) return fail(err);
-    Frame reply;ExpertComputeResult result;
-    const bool prefill = !request.weights.empty();
+bool ExpertClient::execute(const ExpertComputeRequest& request,const std::vector<ExpertRoute>& routes,
+                           const std::vector<float>& weights,ExpertComputeResult& out,std::string& err) {
+    const bool prefill = !weights.empty();
     const Kind kind = !prefill ? Kind::Execute : request.q8.empty() ? Kind::Prefill : Kind::PrefillQ8;
-    if(!exchange(kind, prefill ? Kind::Prefilled : Kind::Result,
-                 encode_expert_compute(request),reply,std::chrono::seconds(30),err)) return false;
-    if(!decode_expert_result(reply.payload,result,err,prefill) || !validate_expert_result(request,result,err)) return fail(err);
-    out=std::move(result);return true;
+    if(loaded_ && exchange(kind, prefill ? Kind::Prefilled : Kind::Result,
+                           encode_expert_compute(request,routes,weights),reply_,std::chrono::seconds(30),err) &&
+       decode_expert_result(reply_.payload,out,err,prefill) && match_expert_result(request,routes,out,err)) return true;
+    out={};return fail(err);
 }
 bool ExpertClient::ping(const std::vector<uint8_t>& payload,std::string& err) {
     Frame reply;

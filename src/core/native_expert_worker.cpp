@@ -95,8 +95,7 @@ public:
         }
     }
     bool execute(const core::ExpertComputeRequest& r,const std::atomic<bool>& cancel,core::ExpertComputeResult& out,std::string& err) override {
-        out={};const auto begin=Clock::now();
-        if(!core::validate_expert_compute(r,err)) return false;
+        const auto begin=Clock::now();
         if (!store_.ready() || r.width != (uint32_t)spec_.width || r.picks > (uint32_t)spec_.picks ||
             r.layer >= spec_.layers.size() || !spec_.layers[r.layer].bytes) {
             err = "expert worker: weights or geometry unavailable";
@@ -184,7 +183,6 @@ public:
             for(const auto& [d,rows]:mapping) for(size_t i=0;i<rows.size();++i)
                 std::memcpy(result.values.data()+rows[i]*r.width,gpus_.at(d)->host+i*r.width,r.width*4);
             result.total_us=us(begin);
-            if(!core::validate_expert_result(r,result,err)) return false;
             ++waits.batches;out=std::move(result);return true;
         } catch(const std::exception& e) {
             err=std::string("expert worker: ")+e.what();

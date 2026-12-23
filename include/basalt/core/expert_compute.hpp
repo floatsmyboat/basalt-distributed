@@ -29,9 +29,20 @@ struct ExpertComputeResult {
     uint64_t total_us=0,prepare_us=0,submit_us=0,drain_us=0;
     uint32_t cpu_rows=0,gpu_rows=0;
 };
+/// Requests are checked where they enter a process: by the coordinator that builds one and by the decoder that receives
+/// one. Everything after that takes a valid request.
 bool validate_expert_compute(const ExpertComputeRequest&,std::string& err);
+/// Whether a result covers `routes` of `request`, all of its values finite.
 bool validate_expert_result(const ExpertComputeRequest&,const ExpertComputeResult&,std::string& err);
+/// The same without the values, which decode_expert_result has checked. `routes`: the ones one worker was sent.
+bool match_expert_result(const ExpertComputeRequest&,const std::vector<ExpertRoute>& routes,
+                         const ExpertComputeResult&,std::string& err);
+bool all_finite(const float* values,size_t count);
 std::vector<uint8_t> encode_expert_compute(const ExpertComputeRequest&);
+/// `request` with only the routes and weights of one worker.
+std::vector<uint8_t> encode_expert_compute(const ExpertComputeRequest&,const std::vector<ExpertRoute>& routes,
+                                           const std::vector<float>& weights);
+/// The decoders reuse the storage of `out` and leave it empty on failure.
 bool decode_expert_compute(const std::vector<uint8_t>&,ExpertComputeRequest&,std::string& err,bool prefill=false,bool q8=false);
 std::vector<uint8_t> encode_expert_result(const ExpertComputeResult&);
 bool decode_expert_result(const std::vector<uint8_t>&,ExpertComputeResult&,std::string& err,bool prefill=false);
@@ -40,6 +51,7 @@ class ExpertWorkerExecutor {
 public:
     virtual ~ExpertWorkerExecutor()=default;
     /// One driver; no result is published until all CPU/GPU writers are drained. Cancellation is cooperative.
+    /// The request is valid and the result comes empty; the caller checks what is returned in it.
     virtual bool execute(const ExpertComputeRequest&,const std::atomic<bool>& cancel,ExpertComputeResult&,std::string& err)=0;
 };
 }

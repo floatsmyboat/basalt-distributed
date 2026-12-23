@@ -193,7 +193,18 @@ public:
     bool attention_batch(int il, int64_t pos0, int n_tokens, const int32_t*, const float* x, float* out, int,
                          void* stream, std::string& err) override;
     bool open_batch(int max_tokens, std::string& err) override;
-    void* cluster_prefill_q8_ = nullptr;
+    /// The wide prompt path's transfer buffers, kept from block to block while a prompt is read.
+    struct ClusterPrefill {
+        void* q8 = nullptr;      ///< on the card: the packed activations
+        float* rows = nullptr;   ///< page-locked: the workers' weighted sum
+        core::ExpertComputeRequest request;
+        std::vector<int32_t> ids;
+        ~ClusterPrefill() {
+            if (q8) cudaFree(q8);
+            if (rows) cudaFreeHost(rows);
+        }
+    };
+    std::unique_ptr<ClusterPrefill> cluster_prefill_;
     cudaEvent_t cluster_stage_ready_ = nullptr;
     cudaError_t cluster_stage_status_ = cudaErrorNotReady;
     bool routed_experts_batch(int layer, int64_t pos, int tokens, const float* x, const int32_t* ids,

@@ -240,7 +240,6 @@ ExpertPrefillWorker::~ExpertPrefillWorker() = default;
 bool ExpertPrefillWorker::execute(const ExpertStore& store, const kernels::NativeExpertLayout& layout,
                                   const ExpertComputeRequest& req, const std::atomic<bool>& cancel,
                                   ExpertComputeResult& out, std::string& err) {
-    out = {};
     const auto start = Clock::now();
     try {
         if (!state_) {
@@ -279,8 +278,7 @@ bool ExpertPrefillWorker::execute(const ExpertStore& store, const kernels::Nativ
                 least->second += 32 + group.routes.size();
                 work[least->first].push_back(std::move(group));
             }
-        ExpertComputeResult result;
-        result.prepare_us = elapsed(start);
+        out.prepare_us = elapsed(start);
         const auto running = Clock::now();
         std::vector<std::future<void>> jobs;
         for (const auto& [id, groups] : work) {
@@ -290,22 +288,24 @@ bool ExpertPrefillWorker::execute(const ExpertStore& store, const kernels::Nativ
             }));
         }
         for (auto& job : jobs) job.get();
-        result.drain_us = elapsed(running);
+        out.drain_us = elapsed(running);
         if (cancel.load()) throw std::runtime_error("cancelled");
-        result.width = req.width;
-        result.gpu_rows = (uint32_t)req.routes.size();
-        result.rows.resize(req.tokens);
-        std::iota(result.rows.begin(), result.rows.end(), 0);
-        result.values.resize((size_t)req.tokens * req.width);
+        out.width = req.width;
+        out.gpu_rows = (uint32_t)req.routes.size();
+        out.cpu_rows = 0;
+        out.submit_us = 0;
+        out.rows.resize(req.tokens);
+        std::iota(out.rows.begin(), out.rows.end(), 0);
         for (const auto& [id, groups] : work) {
             const float* partial = state_->devices.at(id)->host;
-            for (size_t i = 0; i < result.values.size(); ++i) result.values[i] += partial[i];
+            const size_t count = (size_t)req.tokens * req.width;
+            if (out.values.empty()) out.values.assign(partial, partial + count);
+            else for (size_t i = 0; i < count; ++i) out.values[i] += partial[i];
         }
-        result.total_us = elapsed(start);
-        if (!validate_expert_result(req, result, err)) return false;
-        out = std::move(result);
+        out.total_us = elapsed(start);
         return true;
     } catch (const std::exception& e) {
+        out = {};
         err = std::string("expert worker prefill: ") + e.what();
         return false;
     }

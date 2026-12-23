@@ -161,7 +161,16 @@ bool KernelOps::routed_experts_batch(int layer, int64_t pos, int tokens, const f
         err = std::string("deepseek41: cluster prefill transfer: ") + cudaGetErrorString(code);
         return false;
     };
-    core::ExpertComputeRequest request;
+    if (!cluster_prefill_) {
+        auto staging = std::make_unique<ClusterPrefill>();
+        if (!check(cudaMalloc(&staging->q8, basalt::prefill::mmq::q8_bytes(core::kExpertPrefillTokens, width))) ||
+            !check(cudaHostAlloc((void**)&staging->rows, (size_t)core::kExpertPrefillTokens * width * sizeof(float),
+                                 cudaHostAllocPortable)))
+            return false;
+        cluster_prefill_ = std::move(staging);
+    }
+    auto& request = cluster_prefill_->request;
+    auto& host_ids = cluster_prefill_->ids;
     request.layer = (uint32_t)layer;
     request.width = (uint32_t)width;
     request.tokens = (uint32_t)tokens;
@@ -172,27 +181,24 @@ bool KernelOps::routed_experts_batch(int layer, int64_t pos, int tokens, const f
         err = "deepseek41: prefill wire shape disagrees with MMQ";
         return false;
     }
-    if (!cluster_prefill_q8_ && !check(cudaMalloc(&cluster_prefill_q8_, mmq::q8_bytes(core::kExpertPrefillTokens, width))))
-        return false;
     request.q8.resize(payload);
     request.weights.resize((size_t)tokens * picks);
-    std::vector<int32_t> host_ids((size_t)tokens * picks);
-    const size_t bytes = (size_t)tokens * width * sizeof(float);
-    mmq::quantize(x, nullptr, cluster_prefill_q8_, m_.pack().experts[(size_t)layer].gu_type,
+    host_ids.resize((size_t)tokens * picks);
+    mmq::quantize(x, nullptr, cluster_prefill_->q8, m_.pack().experts[(size_t)layer].gu_type,
                   width, width, tokens, st);
-    if (!check(cudaMemcpyAsync(request.q8.data(), cluster_prefill_q8_, payload, cudaMemcpyDeviceToHost, st)) ||
+    if (!check(cudaMemcpyAsync(request.q8.data(), cluster_prefill_->q8, payload, cudaMemcpyDeviceToHost, st)) ||
         !check(cudaMemcpyAsync(request.weights.data(), weights, request.weights.size() * sizeof(float), cudaMemcpyDeviceToHost, st)) ||
         !check(cudaMemcpyAsync(host_ids.data(), ids, host_ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, st)) ||
         !check(core::window_sync::host_sync(st))) {
         (void)cudaStreamSynchronize(st);
         return false;
     }
-    request.routes.reserve(host_ids.size());
+    request.routes.resize(host_ids.size());
     for (uint32_t row = 0; row < host_ids.size(); ++row)
-        request.routes.push_back({(uint32_t)host_ids[row], row});
-    std::vector<float> partial;
-    if (!m_.cluster()->execute(request, partial, err) ||
-        !check(cudaMemcpyAsync(out, partial.data(), bytes, cudaMemcpyHostToDevice, st)) ||
+        request.routes[row] = {(uint32_t)host_ids[row], row};
+    const std::span<float> rows(cluster_prefill_->rows, (size_t)tokens * width);
+    if (!m_.cluster()->execute(request, rows, err) ||
+        !check(cudaMemcpyAsync(out, rows.data(), rows.size_bytes(), cudaMemcpyHostToDevice, st)) ||
         !check(core::window_sync::host_sync(st))) return false;
     core::progress_beat();
     return true;
@@ -221,10 +227,9 @@ bool KernelOps::cluster_routed(int layer, int tokens, const float* weights, floa
     request.activations.assign(h_x_, h_x_ + (size_t)tokens * width);
     for (int i = 0; i < tokens * picks; ++i)
         request.routes.push_back({(uint32_t)h_ids_[i], (uint32_t)i});
-    std::vector<float> rows;
+    const std::span<float> rows(h_rows_, (size_t)tokens * picks * width);
     if (!cluster->execute(request, rows, err)) return false;
-    std::copy(rows.begin(), rows.end(), h_rows_);
-    if (!check(cudaMemcpyAsync(ex_rows_, h_rows_, rows.size() * sizeof(float), cudaMemcpyHostToDevice, st)))
+    if (!check(cudaMemcpyAsync(ex_rows_, h_rows_, rows.size_bytes(), cudaMemcpyHostToDevice, st)))
         return false;
     if (tokens == 1) {
         RowPtrs ptrs{};

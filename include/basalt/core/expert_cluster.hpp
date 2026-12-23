@@ -3,6 +3,7 @@
 #include "basalt/core/expert_compute.hpp"
 #include "basalt/platform/tcp.hpp"
 #include <memory>
+#include <span>
 
 namespace basalt::core {
 struct ExpertWorkerEndpoint { uint32_t host=0; platform::TcpEndpoint endpoint; };
@@ -15,13 +16,14 @@ bool read_expert_cluster(const std::string& path,ExpertClusterConfig&,std::strin
 struct ExpertWorkerBinding { ExpertWorkerIdentity identity; platform::TcpEndpoint endpoint; };
 struct ExpertClusterStats { uint64_t batches=0,cpu_rows=0,gpu_rows=0,wall_us=0; };
 
-/// One caller, fixed ownership, concurrent hosts. An error is terminal; no replay or partial output.
+/// One caller, fixed ownership, concurrent hosts. An error is terminal; no replay.
 class ExpertCluster {
 public:
     ~ExpertCluster();
     static std::unique_ptr<ExpertCluster> connect(const std::vector<ExpertWorkerBinding>&,
         const ExpertPlacement&,const ExpertCatalog&,std::string& err,uint32_t coordinator_host=0);
-    bool execute(const ExpertComputeRequest& complete, std::vector<float>& rows,std::string& err);
+    /// `rows`: exactly one weighted sum per token of a prefill, else one row per route.  Unspecified after an error.
+    bool execute(const ExpertComputeRequest& complete, std::span<float> rows,std::string& err);
     ExpertClusterStats stats() const;
 private:
     struct State;

@@ -23,7 +23,7 @@ bool GlmForward::cluster_mlp(int layer,const float* normed,int T,float clamp_sha
         request.tokens=(uint32_t)nt;request.picks=(uint32_t)K;
         request.activations.assign(h_x_+(size_t)t0*E,h_x_+(size_t)(t0+nt)*E);
         for(int r=0;r<nt*K;++r) request.routes.push_back({(uint32_t)h_ids_[(size_t)t0*K+r],(uint32_t)r});
-        std::vector<float> rows;
+        std::vector<float> rows((size_t)nt*K*E);
         if(!model_.cluster()->execute(request,rows,err)) return false;
         if(!ck(cudaMemcpyAsync(ex_rows_,rows.data(),rows.size()*sizeof(float),cudaMemcpyHostToDevice,stream),"cluster result rows",err)) return false;
         RowPtrs pointers{};

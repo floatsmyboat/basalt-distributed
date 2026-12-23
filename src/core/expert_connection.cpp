@@ -64,6 +64,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     bool weights=false;
     auto next_sample=std::chrono::steady_clock::now();
     uint64_t last_sample=0;
+    ExpertComputeRequest compute;ExpertComputeResult result;   // their storage serves every block
     const auto sample=[&] {
         const auto now=std::chrono::steady_clock::now();
         if(!telemetry || now<next_sample) return true;
@@ -107,7 +108,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
         } else if((request.header.kind==Kind::Execute || request.header.kind==Kind::Prefill ||
                    request.header.kind==Kind::PrefillQ8) && weights && executor) {
             const bool prefill = request.header.kind != Kind::Execute;
-            ExpertComputeRequest compute;ExpertComputeResult result;
+            result.rows.clear();result.values.clear();
             if(!decode_expert_compute(request.payload,compute,err,prefill,request.header.kind==Kind::PrefillQ8))
                 return reject(stream,request,Error::Message,err);
             std::string detail;bool ok=false;
@@ -137,7 +138,7 @@ bool check_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     for(const auto& r:requests) {
         ExpertComputeSample sample;sample.request=r;
         const auto begin=std::chrono::steady_clock::now();
-        if(!client.execute(r,sample.result,err)) return false;
+        if(!client.execute(r,r.routes,r.weights,sample.result,err)) return false;
         sample.round_trip_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
         if(observe && !observe(sample,err)) {stream.shutdown();return false;}
     }

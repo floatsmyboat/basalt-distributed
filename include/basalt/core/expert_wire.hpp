@@ -23,7 +23,8 @@ struct Frame { Header header; std::vector<uint8_t> payload; };
 using EncodedHeader = std::array<uint8_t, kHeaderBytes>;
 bool encode_header(const Header& header, EncodedHeader& out, std::string& err);
 bool decode_header(const EncodedHeader& bytes, Header& out, std::string& err);
-/// A failed receive publishes no partial payload. One absolute deadline covers header and body.
+/// A failed receive publishes no partial payload. One absolute deadline covers header and body. `out` may hold an
+/// earlier frame: its storage is reused.
 /// After any framing/I/O error the connection must be abandoned, not resynchronized.
 bool receive(platform::TcpStream& stream, Frame& out, platform::TcpDeadline deadline, std::string& err);
 bool send(platform::TcpStream& stream, const Frame& frame, platform::TcpDeadline deadline, std::string& err);

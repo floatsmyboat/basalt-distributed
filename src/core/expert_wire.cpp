@@ -66,14 +66,13 @@ bool decode_header(const EncodedHeader& raw, Header& out, std::string& err) {
     return true;
 }
 bool receive(platform::TcpStream& stream, Frame& out, platform::TcpDeadline deadline, std::string& err) {
-    out={};
     EncodedHeader raw{};
-    Frame frame;
-    if (!stream.read_exact(raw.data(),raw.size(),deadline,err) || !decode_header(raw,frame.header,err)) return false;
-    frame.payload.resize(frame.header.bytes);
-    if (!stream.read_exact(frame.payload.data(),frame.payload.size(),deadline,err)) return false;
-    out=std::move(frame);
-    return true;
+    if (stream.read_exact(raw.data(),raw.size(),deadline,err) && decode_header(raw,out.header,err)) {
+        out.payload.resize(out.header.bytes);
+        if (stream.read_exact(out.payload.data(),out.payload.size(),deadline,err)) return true;
+    }
+    out={};
+    return false;
 }
 bool send(platform::TcpStream& stream, const Frame& frame, platform::TcpDeadline deadline, std::string& err) {
     if (frame.payload.size()!=frame.header.bytes) { err="expert wire: payload size mismatch"; return false; }

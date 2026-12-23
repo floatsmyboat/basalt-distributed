@@ -130,6 +130,7 @@ bool Session::moe_cluster(int layer, int rows, std::string& err) {
         }
         request.routes.resize(routes);
         for (uint32_t i = 0; i < routes; ++i) request.routes[i] = {(uint32_t)ids[i], i};
+        expert_rows.resize(routes * width);
         if (!m_.cluster()->execute(request, expert_rows, err)) return false;
 
         reduced.assign(tokens * width, 0.0f);

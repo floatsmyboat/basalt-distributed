@@ -2,8 +2,6 @@
 #include "basalt/core/expert_client.hpp"
 #include <algorithm>
 #include <condition_variable>
-#include <cmath>
-#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -18,7 +16,9 @@ struct ExpertCluster::State {
         ExpertWorkerBinding binding;
         ExpertLoadReport load;
         std::thread driver;
-        ExpertComputeRequest request;
+        const ExpertComputeRequest* request=nullptr;   ///< the caller's, for as long as this peer is pending or busy
+        std::vector<ExpertRoute> routes;               ///< the part of it this peer owns
+        std::vector<float> weights;
         ExpertComputeResult result;
         bool loaded=false,pending=false,done=true;
         bool sampled=false,busy=false;
@@ -76,6 +76,13 @@ struct ExpertCluster::State {
     }
     void run(Peer& peer) noexcept {
         std::string err;
+        ExpertComputeResult result;
+        const auto died=[&](const std::string& why) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(!failed) ++peer.failures;
+            fault(why);
+            peer.busy=false;changed.notify_all();
+        };
         try {
             peer.client.telemetry=[&](const ExpertTelemetry& sample) {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -91,17 +98,16 @@ struct ExpertCluster::State {
                 changed.notify_all();
             }
             while(ok) {
-                ExpertComputeRequest request;bool compute=false;
+                bool compute=false;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
                     changed.wait_for(lock,std::chrono::seconds(1),[&]{return failed || stopping || peer.pending;});
                     if(failed) return;
                     if(stopping) break;
-                    if(peer.pending) {request=std::move(peer.request);peer.pending=false;compute=true;peer.busy=true;}
+                    if(peer.pending) {peer.pending=false;compute=true;peer.busy=true;}
                 }
-                ExpertComputeResult result;
                 const auto started=std::chrono::steady_clock::now();
-                ok=compute?peer.client.execute(request,result,err):peer.client.ping({},err);
+                ok=compute?peer.client.execute(*peer.request,peer.routes,peer.weights,result,err):peer.client.ping({},err);
                 const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
                 std::lock_guard<std::mutex> lock(mutex);
                 peer.busy=false;peer.tx=peer.client.tx_bytes();peer.rx=peer.client.rx_bytes();
@@ -110,16 +116,16 @@ struct ExpertCluster::State {
                     ++peer.batches;peer.cpu_rows+=result.cpu_rows;peer.gpu_rows+=result.gpu_rows;peer.rpc_us+=result.total_us;
                     peer.prepare_us+=result.prepare_us;peer.submit_us+=result.submit_us;peer.drain_us+=result.drain_us;
                     peer.round_trip_us+=(uint64_t)elapsed;
-                    peer.result=std::move(result);peer.done=true;changed.notify_all();
+                    std::swap(peer.result,result);peer.done=true;changed.notify_all();
                 }
             }
             if(ok && !peer.client.close(err)) {
                 std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault("expert cluster: close failed: "+err);
             }
         } catch(const std::exception& e) {
-            std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault(std::string("expert cluster: driver exception: ")+e.what());
+            died(std::string("expert cluster: driver exception: ")+e.what());
         } catch(...) {
-            std::lock_guard<std::mutex> lock(mutex);if(!failed) ++peer.failures;fault("expert cluster: unknown driver exception");
+            died("expert cluster: unknown driver exception");
         }
     }
 };
@@ -178,64 +184,65 @@ std::unique_ptr<ExpertCluster> ExpertCluster::connect(const std::vector<ExpertWo
     if(s.failed) {err=s.error;lock.unlock();return nullptr;}
     return cluster;
 }
-bool ExpertCluster::execute(const ExpertComputeRequest& complete,std::vector<float>& out,std::string& err) {
-    out.clear();auto& s=*state_;const auto begin=std::chrono::steady_clock::now();
+bool ExpertCluster::execute(const ExpertComputeRequest& complete,std::span<float> out,std::string& err) {
+    auto& s=*state_;const auto begin=std::chrono::steady_clock::now();
+    const bool prefill = !complete.weights.empty();
     if(!validate_expert_compute(complete,err) || complete.width!=s.width || complete.picks!=s.picks ||
-       complete.routes.size()!=(size_t)complete.tokens*complete.picks) {
+       complete.routes.size()!=(size_t)complete.tokens*complete.picks ||
+       out.size()!=(size_t)complete.tokens*(prefill ? 1 : complete.picks)*complete.width) {
         if(err.empty()) err="expert cluster: expected complete model geometry";
         return false;
     }
     std::unique_lock<std::mutex> lock(s.mutex);
     if(s.failed || s.stopping || s.in_flight) {err=s.failed?s.error:"expert cluster: busy or stopped";return false;}
-    std::vector<ExpertComputeRequest> split(s.peers.size());
+    for(auto& peer:s.peers) {peer->routes.clear();peer->weights.clear();}
     for(size_t r=0;r<complete.routes.size();++r) {
         const auto& route=complete.routes[r];
         const auto owner=s.owners.find({ExpertSet::Main,complete.layer,route.expert});
         if(route.row!=r || owner==s.owners.end()) {err="expert cluster: row order or expert ownership mismatch";return false;}
-        auto& request=split[owner->second];
-        if(request.routes.empty()) {
-            request.layer=complete.layer;request.width=complete.width;request.tokens=complete.tokens;request.picks=complete.picks;
-            request.activations=complete.activations;
-            request.q8=complete.q8;
-        }
-        request.routes.push_back(route);
-        if (!complete.weights.empty()) request.weights.push_back(complete.weights[r]);
+        auto& peer=*s.peers[owner->second];
+        peer.routes.push_back(route);
+        if (prefill) peer.weights.push_back(complete.weights[r]);
     }
     s.in_flight=true;
     struct Release {bool& busy;~Release(){busy=false;}} release{s.in_flight};
-    std::vector<bool> used(s.peers.size());
-    for(size_t i=0;i<split.size();++i) if(!split[i].routes.empty()) {
-        auto& peer=*s.peers[i];used[i]=true;peer.request=std::move(split[i]);peer.done=false;peer.pending=true;
+    std::vector<State::Peer*> used;
+    for(auto& peer:s.peers) if(!peer->routes.empty()) {
+        used.push_back(peer.get());peer->request=&complete;peer->done=false;peer->pending=true;
     }
     s.changed.notify_all();
     s.changed.wait(lock,[&]{
-        if(s.failed) return true;
-        for(size_t i=0;i<used.size();++i) if(used[i] && !s.peers[i]->done) return false;
-        return true;
+        // A failure shuts every stream down; the drivers still reading the caller's request leave it first.
+        if(s.failed) return std::none_of(used.begin(),used.end(),[](const auto* peer){return peer->busy;});
+        return std::all_of(used.begin(),used.end(),[](const auto* peer){return peer->done;});
     });
     if(s.failed) {err=s.error;return false;}
-    const bool prefill = !complete.weights.empty();
-    std::vector<float> rows((size_t)complete.tokens*(prefill ? 1 : complete.picks)*complete.width);
     std::vector<bool> covered(prefill ? 0 : complete.routes.size());
-    for(size_t i=0;i<used.size();++i) if(used[i]) {
-        const auto& result=s.peers[i]->result;
-        if (prefill) {
-            std::transform(rows.begin(), rows.end(), result.values.begin(), rows.begin(), std::plus<float>{});
-        } else for(size_t j=0;j<result.rows.size();++j) {
+    for(const auto* peer:used) {
+        const auto& result=peer->result;
+        if (!prefill) for(size_t j=0;j<result.rows.size();++j) {
             const auto r=result.rows[j];
             if(r>=covered.size() || covered[r]) {s.fault("expert cluster: duplicate or foreign result row");err=s.error;return false;}
             covered[r]=true;
-            std::copy_n(result.values.data()+j*complete.width,complete.width,rows.data()+(size_t)r*complete.width);
+            std::copy_n(result.values.data()+j*complete.width,complete.width,out.data()+(size_t)r*complete.width);
         }
         s.stats.cpu_rows+=result.cpu_rows;s.stats.gpu_rows+=result.gpu_rows;
     }
     for(bool present:covered) if(!present) {s.fault("expert cluster: missing result row");err=s.error;return false;}
-    if (prefill && !std::all_of(rows.begin(), rows.end(), [](float x) { return std::isfinite(x); })) {
-        s.fault("expert cluster: nonfinite combined partial sum");err=s.error;return false;
+    if (prefill) {
+        // Every host's sum and the check of the total stay in the cache, a stretch at a time.
+        bool finite=true;
+        for(size_t at=0;at<out.size();at+=4096) {
+            const auto total=out.subspan(at,std::min<size_t>(4096,out.size()-at));
+            std::fill(total.begin(),total.end(),0.f);
+            for(const auto* peer:used) for(size_t i=0;i<total.size();++i) total[i]+=peer->result.values[at+i];
+            finite&=all_finite(total.data(),total.size());
+        }
+        if(!finite) {s.fault("expert cluster: nonfinite combined partial sum");err=s.error;return false;}
     }
     ++s.stats.batches;
     s.stats.wall_us+=(uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
-    out=std::move(rows);return true;
+    return true;
 }
 ExpertClusterStats ExpertCluster::stats() const {
     std::lock_guard<std::mutex> lock(state_->mutex);return state_->stats;

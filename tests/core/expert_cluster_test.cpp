@@ -1,5 +1,6 @@
 #include "basalt/core/expert_cluster.hpp"
 #include "basalt/core/expert_connection.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <thread>
@@ -103,24 +104,27 @@ int main() {
             check((bool)cluster,"cluster admission");
             if(cluster) {
                 for(uint32_t width:{1u,2u,4u,8u,1u}) {
-                    auto r=request(width);std::vector<float> rows{999};
+                    auto r=request(width);std::vector<float> rows((size_t)width*2*4,999);
                     const bool ok=cluster->execute(r,rows,err);
-                    if(mode==1) {check(!ok && rows.empty(),"failed batch publishes no rows");break;}
-                    check(ok && rows.size()==(size_t)width*2*4,"complete row matrix");
+                    const auto untouched=[&]{return std::all_of(rows.begin(),rows.end(),[](float v){return v==999;});};
+                    if(mode==1) {check(!ok && untouched(),"failed batch publishes no rows");break;}
+                    check(ok,"complete row matrix");
                     if(ok) for(size_t i=0;i<r.routes.size();++i) for(uint32_t c=0;c<r.width;++c)
                         check(rows[i*r.width+c]==r.activations[(i/r.picks)*r.width+c]+r.routes[i].expert*8.f,
                               "native rows scatter into original token/pick order");
                 }
                 if(mode==0 || mode==3) {
-                    auto bad=request(1);bad.routes[0].expert=99;std::vector<float> rows{999};
-                    check(!cluster->execute(bad,rows,err) && rows.empty(),"unowned expert refused before dispatch");
+                    auto bad=request(1);bad.routes[0].expert=99;std::vector<float> rows(8,999);
+                    check(!cluster->execute(bad,rows,err) && rows[0]==999,"unowned expert refused before dispatch");
                     bad=request(1);bad.routes[1].row=0;
-                    check(!cluster->execute(bad,rows,err) && rows.empty(),"duplicate row refused before dispatch");
+                    check(!cluster->execute(bad,rows,err) && rows[0]==999,"duplicate row refused before dispatch");
+                    std::vector<float> small(7);
+                    check(!cluster->execute(request(1),small,err),"output of the wrong size refused before dispatch");
                     auto only=request(1);only.routes[1].expert=2;
                     check(cluster->execute(only,rows,err),"host with no selected rows is skipped");
                     const auto stats=cluster->stats();check(stats.batches==6 && stats.cpu_rows==34 && stats.gpu_rows==0,"accounting");
                 } else {
-                    std::vector<float> rows;
+                    std::vector<float> rows(8);
                     check(!cluster->execute(request(1),rows,err),"failed cluster cannot replay");
                 }
             }
