@@ -49,8 +49,11 @@ on the requests before it. The trades follow counts, never times: the same reque
 the same trades and return the same bits. `basalt worker --fixed-homes` keeps every expert where it was
 loaded.
 
-The control driver uses nonblocking socket peeks to notice disconnect or pipelined input and a condition
-variable to wake immediately when computation ends. Execute has a fixed 30-second operation budget.
+A request is computed on the thread that received it. Beside it, one thread per connection looks at the socket every
+few milliseconds without reading from it, to notice disconnect, pipelined input or the deadline, and sends due telemetry.
+After an Execute the worker watches for the next request without sleeping for a few milliseconds, because a sleeping core
+can take longer to wake than a token's rows take to compute; this keeps one core busy while a model generates, and none
+while it is idle. Execute has a fixed 30-second operation budget.
 Cancellation is cooperative; an already launched kernel finishes before its buffers or weights are released.
 There is no reconnection, replay or partial result publication. Error code 5 identifies execution failure;
 its detailed local error is not sent as an untrusted network string.

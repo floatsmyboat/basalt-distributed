@@ -11,12 +11,13 @@ core::ExpertWorkerIdentity identity(){core::ExpertWorkerIdentity i;i.host=1;i.ex
 core::ExpertComputeRequest request(){return {3,4,2,2,{{0,3},{1,0}},std::vector<float>(8,0.25f)};}
 struct Runtime:core::ExpertWeightLoader,core::ExpertWorkerExecutor {
     int mode=0;bool resident=false;std::atomic<bool> entered{false},cancelled{false};
+    std::thread::id thread;
     bool load(const std::atomic<bool>&,core::ExpertLoadReport& r,std::string&) override {
         resident=true;r.status=core::ExpertLoadStatus::Loaded;r.source_bytes=4096;r.pools={{-1,4,4096,4096,0,4096,0,0}};return true;
     }
     void unload() noexcept override {resident=false;}
     bool execute(const core::ExpertComputeRequest& q,const std::atomic<bool>& cancel,core::ExpertComputeResult& r,std::string& err) override {
-        entered.store(true);
+        thread=std::this_thread::get_id();entered.store(true);
         if(mode==1) {err="mock execution error";return false;}
         if(mode==2) throw std::runtime_error("mock execution exception");
         if(mode==4) {while(!cancel.load()) std::this_thread::yield();cancelled.store(true);return false;}
@@ -36,13 +37,17 @@ int main(){
         Pair p;if(!p.open()){check(false,"connect");continue;}
         Runtime runtime;runtime.mode=mode;bool served=false;std::string detail;
         std::thread worker([&]{served=core::serve_expert_control(p.b,identity(),detail,&runtime,&runtime);p.b.close();});
+        const auto receiver=worker.get_id();
         core::ExpertControlReport report;int observed=0;
-        bool ok=core::check_expert_control(p.a,identity(),report,p.err,true,{request()},[&](const auto& sample,std::string&){
+        bool ok=core::check_expert_control(p.a,identity(),report,p.err,true,{request(),request(),request()},[&](const auto& sample,std::string&){
             ++observed;check(sample.result.rows==std::vector<uint32_t>({3,0}),"global row IDs survive TCP");
-            check(sample.result.values[0]==0.25f && sample.result.values[4]==1.25f,"unweighted result values survive TCP");return true;});
+            check(sample.result.values[0]==0.25f && sample.result.values[4]==1.25f,"unweighted result values survive TCP");
+            if(observed==2) std::this_thread::sleep_for(std::chrono::milliseconds(20));   // the worker has stopped watching for the third
+            return true;});
         p.a.close();worker.join();
         check(ok==(mode==0) && served==(mode==0),"execute success/error/throw/bad coverage");
-        check(observed==(mode==0?1:0) && !runtime.resident,"no bad output published; weights always released");
+        check(runtime.thread==receiver,"a request is computed on the thread that received it");
+        check(observed==(mode==0?3:0) && !runtime.resident,"no bad output published; weights always released");
     }
     for(int mode=0;mode<3;++mode) {
         Pair p;if(!p.open()){check(false,"cancel connect");continue;}

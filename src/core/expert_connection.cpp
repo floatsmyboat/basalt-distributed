@@ -1,5 +1,6 @@
 #include "basalt/core/expert_connection.hpp"
 #include "basalt/core/expert_client.hpp"
+#include "basalt/platform/compiler.hpp"
 #include <thread>
 #include <functional>
 #include <condition_variable>
@@ -11,34 +12,56 @@ namespace {
 using namespace expert_wire;
 auto deadline() { return std::chrono::steady_clock::now()+std::chrono::seconds(30); }
 enum class Error : uint32_t { Identity=1, Session, Sequence, Message, Execution };
-bool operation(platform::TcpStream& stream,std::chrono::seconds budget,
-               const std::function<void(const std::atomic<bool>&)>& call,std::string& err,
-               const std::function<bool()>& sample) {
-    std::atomic<bool> cancel{false};bool done=false;std::mutex mutex;std::condition_variable finished;
-    std::exception_ptr failure;
-    std::thread work([&] {
-        try {call(cancel);} catch(...) {failure=std::current_exception();}
-        {std::lock_guard<std::mutex> lock(mutex);done=true;} finished.notify_one();
-    });
-    struct Join {
-        std::thread& work;std::atomic<bool>& cancel;
-        ~Join() {cancel.store(true);if(work.joinable()) work.join();}
-    } join{work,cancel};
-    const auto limit=std::chrono::steady_clock::now()+budget;
-    std::unique_lock<std::mutex> lock(mutex);
-    while(!done) {
-        if(!sample()) {cancel.store(true);stream.shutdown();return false;}
-        bool input=false;std::string detail;
-        if(!stream.probe_input(input,detail) || input || std::chrono::steady_clock::now()>=limit) {
-            cancel.store(true);stream.shutdown();err="worker control: operation cancelled after disconnect, pipelined input or deadline";return false;
-        }
-        finished.wait_for(lock,std::chrono::milliseconds(10),[&]{return done;});
+/// Watches the connection while its own thread is busy with a request. The request runs on the thread that received it:
+/// handing it to another would wake a sleeping core first, which can take longer than a token's rows.
+class Watch {
+public:
+    using Sample=std::function<bool(std::string&)>;
+    Watch(platform::TcpStream& stream,const Sample& sample):stream_(stream),sample_(sample),thread_([this]{loop();}) {}
+    ~Watch() {
+        {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}
+        stop_.notify_one();thread_.join();
     }
-    lock.unlock();
-    work.join();
-    if(std::chrono::steady_clock::now()>=limit) {stream.shutdown();err="worker control: operation deadline expired";return false;}
-    if(failure) std::rethrow_exception(failure);
-    return true;
+    /// Runs `call`, which returns early once its argument turns true: after a disconnect, pipelined input or the deadline.
+    bool run(std::chrono::seconds budget,const std::function<void(const std::atomic<bool>&)>& call,std::string& err) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            limit_=std::chrono::steady_clock::now()+budget;cancel_.store(false);busy_=true;look();
+        }
+        std::exception_ptr failure;
+        if(!cancel_.load()) try {call(cancel_);} catch(...) {failure=std::current_exception();}
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_=false;
+        if(!cancel_.load() && std::chrono::steady_clock::now()>=limit_) cancel("worker control: operation deadline expired");
+        if(cancel_.load()) {err=reason_;return false;}
+        if(failure) std::rethrow_exception(failure);
+        return true;
+    }
+private:
+    void loop() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while(!stop_.wait_for(lock,std::chrono::milliseconds(10),[&]{return stopping_;})) if(busy_ && !cancel_.load()) look();
+    }
+    void look() {
+        std::string detail;bool input=false;
+        if(!sample_(detail)) cancel(detail);
+        else if(!stream_.probe_input(input,detail) || input || std::chrono::steady_clock::now()>=limit_)
+            cancel("worker control: operation cancelled after disconnect, pipelined input or deadline");
+    }
+    void cancel(const std::string& reason) {reason_=reason;cancel_.store(true);stream_.shutdown();}
+    platform::TcpStream& stream_;const Sample& sample_;
+    std::mutex mutex_;std::condition_variable stop_;   // the mutex guards all below but `cancel_`, and the stream while busy
+    bool stopping_=false,busy_=false;std::chrono::steady_clock::time_point limit_;std::string reason_;
+    std::atomic<bool> cancel_{false};
+    std::thread thread_;
+};
+/// Between two layers of a token the next request is a moment away, and a core that sleeps wakes later than it arrives.
+/// Watches for it without sleeping, for longer than that moment and no longer.
+void await_next_layer(platform::TcpStream& stream) {
+    const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(3);
+    bool ready=false;std::string ignored;   // the read that follows reports a broken stream
+    while(!ready && std::chrono::steady_clock::now()<until && stream.probe_input(ready,ignored))
+        for(int i=0;i<32;++i) platform::cpu_relax();
 }
 bool reject(platform::TcpStream& stream,const Frame& request,Error code,std::string& err) {
     Frame reply{{Kind::Error,4,request.header.session,request.header.ticket},{}};
@@ -65,7 +88,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     auto next_sample=std::chrono::steady_clock::now();
     uint64_t last_sample=0;
     ExpertComputeRequest compute;ExpertComputeResult result;   // their storage serves every block
-    const auto sample=[&] {
+    const Watch::Sample sample=[&](std::string& err) {
         const auto now=std::chrono::steady_clock::now();
         if(!telemetry || now<next_sample) return true;
         next_sample=now+std::chrono::seconds(1);
@@ -79,12 +102,16 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
         Frame update{{Kind::Telemetry,(uint32_t)bytes.size(),session,request.header.ticket},std::move(bytes)};
         return send(stream,update,now+std::chrono::seconds(1),err);
     };
+    Watch watch(stream,sample);
+    bool generating=false;
     for (;;) {
+        if (generating) await_next_layer(stream);
         if (!receive(stream,request,deadline(),err)) return false;
+        generating=request.header.kind==Kind::Execute;
         if (request.header.session!=session) return reject(stream,request,Error::Session,err);
         if (!request.header.ticket || request.header.ticket<=previous) return reject(stream,request,Error::Sequence,err);
         previous=request.header.ticket;
-        if(!sample()) return false;
+        if(!sample(err)) return false;
         if (request.header.kind==Kind::Ping) {
             request.header.kind=Kind::Pong;
             if (!send(stream,request,deadline(),err)) return false;
@@ -96,10 +123,10 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
             ExpertLoadReport report;
             std::string load_error;
             bool ok=false;
-            if(!operation(stream,std::chrono::minutes(15),[&](const std::atomic<bool>& cancel) {
+            if(!watch.run(std::chrono::minutes(15),[&](const std::atomic<bool>& cancel) {
                 try { ok=loader->load(cancel,report,load_error); }
                 catch(const std::exception& e) { report.status=ExpertLoadStatus::Failed; load_error=e.what(); }
-            },err,sample)) return false;
+            },err)) return false;
             Frame loaded{{Kind::Loaded,0,session,request.header.ticket},encode_expert_load_report(report)};
             loaded.header.bytes=(uint32_t)loaded.payload.size();
             if(!send(stream,loaded,deadline(),err)) return false;
@@ -113,7 +140,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
                 return reject(stream,request,Error::Message,err);
             std::string detail;bool ok=false;
             try {
-                if(!operation(stream,std::chrono::seconds(30),[&](const std::atomic<bool>& cancel){ok=executor->execute(compute,cancel,result,detail);},err,sample)) return false;
+                if(!watch.run(std::chrono::seconds(30),[&](const std::atomic<bool>& cancel){ok=executor->execute(compute,cancel,result,detail);},err)) return false;
             } catch(const std::exception& e) {detail=e.what();}
             if(!ok || !validate_expert_result(compute,result,detail)) {
                 reject(stream,request,Error::Execution,err);
