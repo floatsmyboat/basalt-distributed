@@ -1,10 +1,66 @@
 # DeepSeek V4.1 Flash cluster benchmarks
 
-The cluster used two Linux hosts connected by dedicated 25 GbE. Each host had two RTX 5060 Ti 16 GB GPUs set to 180 W per card. Host A had 64 GiB of installed RAM and host B had 96 GiB. The coordinator ran on host A. The checkpoint used UD-IQ1_M routed weights. The model copies were on node-local NVMe except in the NAS test and the archived 128K run.
+The cluster used two Linux hosts connected by dedicated 25 GbE. Each host had two RTX 5060 Ti 16 GB GPUs set to 180 W per card. Host A had 64 GiB of installed RAM and host B had 96 GiB. The coordinator ran on host A. The model copies were on node-local NVMe except in the NAS test and the archived 128K run.
 
-The tables report observed runs on these machines. Each long-prompt prefill median uses three distinct retrieval prompts with zero prompt reuse. Decode timings come from separate fixed-length output probes unless stated otherwise. The data file records per-case timings, recorded engine fingerprints, token-ID fixture hashes and the resource snapshot for the largest expert pools. The 1017 experiments used successive builds as the changes were developed. [Benchmark data](deepseek-distributed.json)
+The tables report observed runs on these machines. The [current results](#current-results) use a DeepSeek 1214 pack with UD-IQ2_XXS routed weights. The [earlier results](#earlier-results-deepseek-1017) use smaller UD-IQ1_M packs and older builds, so the two sets are not a like-for-like comparison. The data file records the per-run timings, engine fingerprints, prompts or token-ID hashes, and expert pool budgets. [Benchmark data](deepseek-distributed.json)
 
-## DeepSeek 1017
+## Current results
+
+Revision `bd1c98fb5`, mean of two runs, no drafting and no prompt reuse, 32,768 context slots:
+
+| Test | Result |
+| --- | ---: |
+| One chat, code | 23.7 tok/s |
+| One chat, prose | 22.7 tok/s |
+| One chat, health question | 25.0 tok/s |
+| Two chats at once, code and prose | 17.2 tok/s each |
+| 16,384-token prompt | 488.7 tok/s, 33.6 s to first token |
+| Decode after 16,384 input tokens | 18.4 tok/s |
+
+Each chat generated 160 tokens at temperature 0. No run reported a worker failure.
+
+The same revision behind the HTTP API, with vision on and 262,152 context slots, one run each:
+
+| Live API test | Result |
+| --- | --- |
+| One chat: code, prose, health question | 22.3, 22.0, 23.9 tok/s |
+| Two chats at once: code, prose | 16.5, 17.0 tok/s |
+| 84,350-token cold retrieval | Correct answer, 558.0 input tok/s, 151.4 s end to end |
+| Follow-up to that prompt | 84,352 of 84,369 tokens reused, 0.5 s end to end |
+| Two fresh images at once | Both correct, 122 tokens each at 16.6 and 20.8 tok/s |
+
+### What each change added
+
+Every session alternated builds on the same pack, prompts and expert placement. Compare rows within a session only.
+
+| Prompt session, 16,384 tokens | Prefill | Time to first token | Fixed 64-token decode |
+| --- | ---: | ---: | ---: |
+| 1: `c179bd848`, starting point | 253.0 tok/s | 64.9 s | 13.1 tok/s |
+| 1: `d60c32a11`, cheaper block protocol and huge pages | 323.3 tok/s | 50.8 s | 13.8 tok/s |
+| 2: `d60c32a11` | 323.7 tok/s | 50.7 s | 13.8 tok/s |
+| 2: `8f950ee94`, every registration on a huge page | 484.1 tok/s | 33.9 s | 13.7 tok/s |
+
+| Decode session, tok/s | Code | Prose | Health | Two chats, each | After 16,384 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3: `8f950ee94` | 16.4 | 14.6 | 12.6 | 9.7 | 13.7 |
+| 3: `068174789`, cards share the RAM experts | 18.1 | 16.9 | 15.4 | 11.9 | 16.1 |
+| 4: `068174789` | 18.0 | 16.9 | 15.4 | 12.0 | 16.1 |
+| 4: `ffa00499d`, experts trade homes with use | 18.0 | 18.6 | 17.8 | 14.7 | 17.0 |
+| 5: `068174789` | 17.9 | 16.8 | 15.4 | 11.9 | 15.9 |
+| 5: `ffa00499d` | 17.9 | 18.4 | 17.8 | 14.7 | 17.0 |
+| 5: `bd1c98fb5`, worker thread stays awake | 23.7 | 22.7 | 25.0 | 17.2 | 18.4 |
+
+With A for the older build and B for the newer, sessions 1, 3 and 4 ran as ABBA, BAAB and BAAB. Session 2 ran BAB. Session 5 ran the newest build first and last, with one run of each older build between. The decode sessions changed 16,384-token prefill by at most 3%.
+
+Decode speed depends on the subject, because each subject uses different experts. Between `8f950ee94` and `bd1c98fb5`, the share of expert rows computed on CPUs fell from 37% to 7% for code, 46% to 11% for prose and 56% to 7% for the health question. Host B's round trip per layer fell from 0.99 to 0.54 ms, 1.11 to 0.55 ms and 1.48 to 0.49 ms.
+
+### Output
+
+The prompt changes returned the same tokens and log probabilities as the starting point, and `bd1c98fb5` returned the same as `ffa00499d`. Sharing and trading experts change which processor computes an expert, and the CPU and the cards round differently, so `068174789` and `ffa00499d` each changed the wording of every test chat. The KLD quality suite has not been run on either. A build repeats its own output when the same requests follow the same start. A chat can differ in wording from the same chat run alone. [How a worker shares and trades experts](../architecture/expert-worker-compute.md)
+
+## Earlier results: DeepSeek 1017
+
+UD-IQ1_M routed weights. Each long-prompt prefill median uses three distinct retrieval prompts with zero prompt reuse. Decode timings come from separate fixed-length output probes unless stated otherwise. The experiments used successive builds as the changes were developed.
 
 | Model storage | Median 4,096-token prefill | Median time to first token | Fixed 64-token decode |
 | --- | ---: | ---: | ---: |
@@ -26,7 +82,9 @@ The single-host runs used both GPUs and the same checkpoint bytes. All configura
 
 The archived cold 131,072-token retrieval returned the expected answer with no prefix reuse at 118.03 input tok/s, after 1,110.53 seconds of prefill. The cached follow-up exceeded the available budget by one token after accounting for eight reserved positions. In a separate DSpark trial at fixed placement, drafting moved code decode from 11.62 to 16.22 tok/s and moved 8K-prompt decode from 16.76 to 15.75 tok/s. The output token IDs matched in both pairs. The larger-pool four-client coding burst delivered 16.82 aggregate output tok/s with two decode slots and passed 24 of 24 hidden checks.
 
-## DeepSeek 1214
+## Earlier results: DeepSeek 1214
+
+UD-IQ1_M routed weights.
 
 | Live API test | Result |
 | --- | --- |

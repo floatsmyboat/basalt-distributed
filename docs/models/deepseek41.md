@@ -106,7 +106,7 @@ modes it runs.
 ## Distributed serving
 
 For fixed expert workers across machines, use `--expert-cluster FILE --gpu 0 --spec 0` with a pack that uses a
-uniform native expert format within each layer, such as UD-IQ1_M. The [expert coordinator guide](../architecture/expert-coordinator.md)
+uniform native expert format within each layer, such as UD-IQ1_M or UD-IQ2_XXS. The [expert coordinator guide](../architecture/expert-coordinator.md)
 describes the worker endpoints and resource snapshot. The coordinator runs attention and routing, holds the KV
 caches and reads Engram from storage. The workers hold the routed experts, and the coordinator keeps token
 embeddings in RAM after worker admission.

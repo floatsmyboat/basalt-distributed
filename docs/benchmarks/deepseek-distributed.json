@@ -566,5 +566,783 @@
         }
       }
     }
+  },
+  "1214_iq2_xxs": {
+    "pack": {
+      "routed_weights": "UD-IQ2_XXS",
+      "bytes": 310156580422,
+      "sha256": "b3097bfd7d83df929defeb83616fc1f8cc8b05b1317b6e50de1fffcba7b8d347",
+      "revision": "581ff603225e48691128283f6fac325262eaf2b9"
+    },
+    "builds": [
+      {
+        "revision": "c179bd848",
+        "adds": "starting point",
+        "binary_sha256": "7302b0d5befa720aec02cb4b83d1d04620f11cce0511472c0adc61a0ebfcf465"
+      },
+      {
+        "revision": "d60c32a11",
+        "adds": "huge pages and a cheaper block protocol",
+        "binary_sha256": "e0ba2533902430c5db6fc1330fde7ebe883cd870c9d85657490374223392cd8b"
+      },
+      {
+        "revision": "8f950ee94",
+        "adds": "every registration starts on a huge page",
+        "binary_sha256": "e50e70f2b17de4515630c5a064a2084085251d52e252a2f8a021f97e65f6bd37"
+      },
+      {
+        "revision": "068174789",
+        "adds": "cards share the RAM experts in decode",
+        "binary_sha256": "6f2be382c55ed205b34f619b784a418e46fa58626eaf0c651505280380216097"
+      },
+      {
+        "revision": "ffa00499d",
+        "adds": "experts trade homes as generation uses them",
+        "binary_sha256": "693facd8b840f7350ff7a2f2090e321055f542fe65ff6b43c31755f699f0f471"
+      },
+      {
+        "revision": "bd1c98fb5",
+        "adds": "the worker thread stays awake between layers",
+        "binary_sha256": "af164a4c40c206e6c0b8640be79376348c9885b6fc5ba785307a79f81373f4b5"
+      }
+    ],
+    "configuration": {
+      "coordinator_flags": "--gpu 0 --spec 0 --max-context 32768 --max-running 2 --ram-reserve-mib 12288 --diag-rows 1024 --prompt-cache 0 --reproducible",
+      "prefill_sessions_coordinator_flags": "--gpu 0 --spec 0 --max-context 32768 --ram-reserve-mib 12288 --diag-rows 1024 --prompt-cache 0 --reproducible",
+      "worker_flags": "defaults",
+      "resources": {
+        "schema": 1,
+        "hosts": [
+          {
+            "host": 0,
+            "ram": {
+              "available": 49392123904,
+              "reserved": 12884901888
+            },
+            "gpus": [
+              {
+                "gpu": 0,
+                "memory": {
+                  "available": 5100273664,
+                  "reserved": 3221225472
+                }
+              },
+              {
+                "gpu": 1,
+                "memory": {
+                  "available": 16087252992,
+                  "reserved": 1610612736
+                }
+              }
+            ]
+          },
+          {
+            "host": 1,
+            "ram": {
+              "available": 92276240384,
+              "reserved": 8589934592
+            },
+            "gpus": [
+              {
+                "gpu": 0,
+                "memory": {
+                  "available": 16290676736,
+                  "reserved": 1610612736
+                }
+              },
+              {
+                "gpu": 1,
+                "memory": {
+                  "available": 16290676736,
+                  "reserved": 1610612736
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "placement": "identical in every run",
+      "chat_output_tokens": 160,
+      "sampling": "temperature 0",
+      "chat_prompts": {
+        "code": "Write a Python class for an LRU cache with get, put and a time limit per entry. Include docstrings and tests.",
+        "prose": "Explain to a new gardener how to plan, plant and look after a small vegetable garden through one year.",
+        "health": "What are the main causes of high blood pressure, and what changes in daily life help lower it?"
+      },
+      "prompt_token_id_sha256": {
+        "cold-a": "b272b8a02c7f78aaeedcee0b9b2526b642f484add4c18a20e4d38259f974d004",
+        "cold-b": "290bd54f69142f516e01eb9be674021728cd4bceb0d6a7bd5f67387fbb9cad65",
+        "cold-c": "fd91c402300797b224dba789e4494412eb656652f8157f41cd96bd8121d71a7c",
+        "code": "47e9739463ef25d68181aabb6c623c47aea202ba44fa3d0105df95e2bcf0af45"
+      }
+    },
+    "prefill_sessions": [
+      [
+        {
+          "revision": "c179bd848",
+          "prefill_tok_s": {
+            "cold-a": 237.9,
+            "cold-b": 258.05,
+            "code": 263.06
+          },
+          "first_token_s": {
+            "cold-a": 68.99,
+            "cold-b": 63.55,
+            "code": 62.37
+          },
+          "decode_64_after_16k_tok_s": 13.18
+        },
+        {
+          "revision": "d60c32a11",
+          "prefill_tok_s": {
+            "cold-a": 325.91,
+            "cold-b": 322.92,
+            "code": 319.88
+          },
+          "first_token_s": {
+            "cold-a": 50.42,
+            "cold-b": 50.8,
+            "code": 51.29
+          },
+          "decode_64_after_16k_tok_s": 13.81
+        },
+        {
+          "revision": "d60c32a11",
+          "prefill_tok_s": {
+            "cold-a": 326.69,
+            "cold-b": 323.88,
+            "code": 320.44
+          },
+          "first_token_s": {
+            "cold-a": 50.29,
+            "cold-b": 50.65,
+            "code": 51.24
+          },
+          "decode_64_after_16k_tok_s": 13.69
+        },
+        {
+          "revision": "c179bd848",
+          "prefill_tok_s": {
+            "cold-a": 243.94,
+            "cold-b": 256.15,
+            "code": 259.09
+          },
+          "first_token_s": {
+            "cold-a": 67.33,
+            "cold-b": 64.03,
+            "code": 63.32
+          },
+          "decode_64_after_16k_tok_s": 12.97
+        }
+      ],
+      [
+        {
+          "revision": "8f950ee94",
+          "prefill_tok_s": {
+            "cold-a": 484.63,
+            "cold-b": 485.46,
+            "code": 480.48
+          },
+          "first_token_s": {
+            "cold-a": 33.96,
+            "cold-b": 33.81,
+            "code": 34.17
+          },
+          "decode_64_after_16k_tok_s": 13.75
+        },
+        {
+          "revision": "d60c32a11",
+          "prefill_tok_s": {
+            "cold-a": 326.71,
+            "cold-b": 323.82,
+            "code": 320.49
+          },
+          "first_token_s": {
+            "cold-a": 50.28,
+            "cold-b": 50.66,
+            "code": 51.2
+          },
+          "decode_64_after_16k_tok_s": 13.77
+        },
+        {
+          "revision": "8f950ee94",
+          "prefill_tok_s": {
+            "cold-a": 486.02,
+            "cold-b": 486.4,
+            "code": 481.64
+          },
+          "first_token_s": {
+            "cold-a": 33.86,
+            "cold-b": 33.74,
+            "code": 34.09
+          },
+          "decode_64_after_16k_tok_s": 13.71
+        }
+      ]
+    ],
+    "decode_sessions": [
+      [
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 18.17,
+            "prose": 16.98,
+            "health": 15.44
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 11.72,
+              "prose": 12.21
+            },
+            {
+              "code": 11.68,
+              "prose": 12.14
+            }
+          ],
+          "prefill_16k_tok_s": 477.72,
+          "first_token_16k_s": 34.37,
+          "decode_64_after_16k_tok_s": 16.1,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 700,
+              "host_b": 818
+            },
+            "prose": {
+              "host_a": 786,
+              "host_b": 868
+            },
+            "health": {
+              "host_a": 760,
+              "host_b": 1094
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.18,
+            "prose": 0.22,
+            "health": 0.26
+          }
+        },
+        {
+          "revision": "8f950ee94",
+          "one_chat_tok_s": {
+            "code": 16.33,
+            "prose": 14.57,
+            "health": 12.61
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 9.53,
+              "prose": 9.92
+            },
+            {
+              "code": 9.48,
+              "prose": 9.85
+            }
+          ],
+          "prefill_16k_tok_s": 476.81,
+          "first_token_16k_s": 34.44,
+          "decode_64_after_16k_tok_s": 13.66,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 746,
+              "host_b": 987
+            },
+            "prose": {
+              "host_a": 878,
+              "host_b": 1112
+            },
+            "health": {
+              "host_a": 821,
+              "host_b": 1482
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.37,
+            "prose": 0.46,
+            "health": 0.56
+          }
+        },
+        {
+          "revision": "8f950ee94",
+          "one_chat_tok_s": {
+            "code": 16.39,
+            "prose": 14.62,
+            "health": 12.65
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 9.57,
+              "prose": 9.96
+            },
+            {
+              "code": 9.51,
+              "prose": 9.89
+            }
+          ],
+          "prefill_16k_tok_s": 478.15,
+          "first_token_16k_s": 34.34,
+          "decode_64_after_16k_tok_s": 13.79,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 748,
+              "host_b": 980
+            },
+            "prose": {
+              "host_a": 878,
+              "host_b": 1112
+            },
+            "health": {
+              "host_a": 819,
+              "host_b": 1485
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.37,
+            "prose": 0.46,
+            "health": 0.56
+          }
+        },
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 18.12,
+            "prose": 16.78,
+            "health": 15.42
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 11.73,
+              "prose": 12.22
+            },
+            {
+              "code": 11.65,
+              "prose": 12.11
+            }
+          ],
+          "prefill_16k_tok_s": 477.45,
+          "first_token_16k_s": 34.39,
+          "decode_64_after_16k_tok_s": 16.11,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 706,
+              "host_b": 820
+            },
+            "prose": {
+              "host_a": 813,
+              "host_b": 873
+            },
+            "health": {
+              "host_a": 763,
+              "host_b": 1095
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.18,
+            "prose": 0.22,
+            "health": 0.26
+          }
+        }
+      ],
+      [
+        {
+          "revision": "ffa00499d",
+          "one_chat_tok_s": {
+            "code": 18.1,
+            "prose": 18.6,
+            "health": 17.7
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 14.42,
+              "prose": 14.86
+            },
+            {
+              "code": 14.42,
+              "prose": 14.92
+            }
+          ],
+          "prefill_16k_tok_s": 481.62,
+          "first_token_16k_s": 34.09,
+          "decode_64_after_16k_tok_s": 17.07,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 570,
+              "host_b": 891
+            },
+            "prose": {
+              "host_a": 597,
+              "host_b": 807
+            },
+            "health": {
+              "host_a": 493,
+              "host_b": 932
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.11,
+            "health": 0.07
+          }
+        },
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 18.15,
+            "prose": 16.97,
+            "health": 15.39
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 11.66,
+              "prose": 12.14
+            },
+            {
+              "code": 11.76,
+              "prose": 12.23
+            }
+          ],
+          "prefill_16k_tok_s": 477.67,
+          "first_token_16k_s": 34.37,
+          "decode_64_after_16k_tok_s": 16.14,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 703,
+              "host_b": 819
+            },
+            "prose": {
+              "host_a": 779,
+              "host_b": 877
+            },
+            "health": {
+              "host_a": 767,
+              "host_b": 1097
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.18,
+            "prose": 0.22,
+            "health": 0.26
+          }
+        },
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 17.87,
+            "prose": 16.88,
+            "health": 15.42
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 11.7,
+              "prose": 12.18
+            },
+            {
+              "code": 11.74,
+              "prose": 12.21
+            }
+          ],
+          "prefill_16k_tok_s": 476.46,
+          "first_token_16k_s": 34.48,
+          "decode_64_after_16k_tok_s": 16.08,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 737,
+              "host_b": 823
+            },
+            "prose": {
+              "host_a": 803,
+              "host_b": 871
+            },
+            "health": {
+              "host_a": 766,
+              "host_b": 1094
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.18,
+            "prose": 0.22,
+            "health": 0.26
+          }
+        },
+        {
+          "revision": "ffa00499d",
+          "one_chat_tok_s": {
+            "code": 17.95,
+            "prose": 18.51,
+            "health": 17.9
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 14.53,
+              "prose": 14.97
+            },
+            {
+              "code": 14.45,
+              "prose": 14.92
+            }
+          ],
+          "prefill_16k_tok_s": 481.04,
+          "first_token_16k_s": 34.13,
+          "decode_64_after_16k_tok_s": 16.95,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 561,
+              "host_b": 909
+            },
+            "prose": {
+              "host_a": 602,
+              "host_b": 814
+            },
+            "health": {
+              "host_a": 483,
+              "host_b": 922
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.11,
+            "health": 0.07
+          }
+        }
+      ],
+      [
+        {
+          "revision": "bd1c98fb5",
+          "one_chat_tok_s": {
+            "code": 23.56,
+            "prose": 22.55,
+            "health": 24.94
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 16.74,
+              "prose": 17.35
+            },
+            {
+              "code": 17.01,
+              "prose": 17.62
+            }
+          ],
+          "prefill_16k_tok_s": 488.0,
+          "first_token_16k_s": 33.64,
+          "decode_64_after_16k_tok_s": 18.44,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 453,
+              "host_b": 537
+            },
+            "prose": {
+              "host_a": 483,
+              "host_b": 550
+            },
+            "health": {
+              "host_a": 367,
+              "host_b": 493
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.11,
+            "health": 0.07
+          }
+        },
+        {
+          "revision": "ffa00499d",
+          "one_chat_tok_s": {
+            "code": 17.92,
+            "prose": 18.4,
+            "health": 17.8
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 14.42,
+              "prose": 14.86
+            },
+            {
+              "code": 14.51,
+              "prose": 14.97
+            }
+          ],
+          "prefill_16k_tok_s": 482.18,
+          "first_token_16k_s": 34.05,
+          "decode_64_after_16k_tok_s": 16.96,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 569,
+              "host_b": 907
+            },
+            "prose": {
+              "host_a": 593,
+              "host_b": 826
+            },
+            "health": {
+              "host_a": 484,
+              "host_b": 927
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.11,
+            "health": 0.07
+          }
+        },
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 17.93,
+            "prose": 16.83,
+            "health": 15.37
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 11.6,
+              "prose": 12.08
+            },
+            {
+              "code": 11.65,
+              "prose": 12.11
+            }
+          ],
+          "prefill_16k_tok_s": 476.12,
+          "first_token_16k_s": 34.49,
+          "decode_64_after_16k_tok_s": 15.85,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 733,
+              "host_b": 821
+            },
+            "prose": {
+              "host_a": 800,
+              "host_b": 872
+            },
+            "health": {
+              "host_a": 768,
+              "host_b": 1094
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.18,
+            "prose": 0.22,
+            "health": 0.26
+          }
+        },
+        {
+          "revision": "bd1c98fb5",
+          "one_chat_tok_s": {
+            "code": 23.79,
+            "prose": 22.82,
+            "health": 24.98
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 16.82,
+              "prose": 17.43
+            },
+            {
+              "code": 17.02,
+              "prose": 17.64
+            }
+          ],
+          "prefill_16k_tok_s": 489.42,
+          "first_token_16k_s": 33.54,
+          "decode_64_after_16k_tok_s": 18.32,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 446,
+              "host_b": 529
+            },
+            "prose": {
+              "host_a": 472,
+              "host_b": 544
+            },
+            "health": {
+              "host_a": 366,
+              "host_b": 491
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.11,
+            "health": 0.07
+          }
+        }
+      ]
+    ],
+    "http_service": {
+      "configured_context_slots": 262152,
+      "vision": true,
+      "runs": [
+        {
+          "revision": "068174789",
+          "one_chat_tok_s": {
+            "code": 18.2,
+            "prose": 17.0,
+            "health": 15.5
+          },
+          "two_chats_tok_s_each": {
+            "code": 12.3,
+            "prose": 11.8
+          },
+          "long_prompt": {
+            "prompt_tokens": 84350,
+            "cached": 0,
+            "prompt_tok_s": 544.5,
+            "wall_s": 155.1,
+            "correct_answer": true
+          },
+          "follow_up": {
+            "prompt_tokens": 84369,
+            "cached": 84352,
+            "wall_s": 0.5
+          }
+        },
+        {
+          "revision": "bd1c98fb5",
+          "one_chat_tok_s": {
+            "code": 22.3,
+            "prose": 22.0,
+            "health": 23.9
+          },
+          "two_chats_tok_s_each": {
+            "code": 16.5,
+            "prose": 17.0
+          },
+          "long_prompt": {
+            "prompt_tokens": 84350,
+            "cached": 0,
+            "prompt_tok_s": 558.0,
+            "wall_s": 151.4,
+            "correct_answer": true
+          },
+          "follow_up": {
+            "prompt_tokens": 84369,
+            "cached": 84352,
+            "wall_s": 0.5
+          }
+        }
+      ],
+      "two_images_at_once": {
+        "revision": "bd1c98fb5",
+        "active_slots": 2,
+        "cases": {
+          "green": {
+            "prompt_tokens": 214,
+            "cached": 0,
+            "tokens": 122,
+            "decode_tok_s": 16.6,
+            "wall_s": 10.3,
+            "correct_answer": true
+          },
+          "yellow": {
+            "prompt_tokens": 214,
+            "cached": 0,
+            "tokens": 122,
+            "decode_tok_s": 20.8,
+            "wall_s": 10.4,
+            "correct_answer": true
+          }
+        }
+      }
+    }
   }
 }
