@@ -72,7 +72,19 @@ Decode speed depends on the subject, because each subject uses different experts
 
 ### Output
 
-The prompt changes returned the same tokens and log probabilities as the starting point, and `bd1c98fb5` returned the same as `ffa00499d`. Sharing and trading experts change which processor computes an expert, and the CPU and the cards round differently, so `068174789` and `ffa00499d` each changed the wording of every test chat. The KLD quality suite has not been run on either. A build repeats its own output when the same requests follow the same start. A chat can differ in wording from the same chat run alone. [How a worker shares and trades experts](../architecture/expert-worker-compute.md)
+The prompt changes returned the same tokens and log probabilities as the starting point, and `bd1c98fb5` returned the same as `ffa00499d`. Sharing and trading experts change which processor computes an expert, and the CPU and the cards round differently, so `068174789` and `ffa00499d` each changed the wording of every test chat. The [quality check](#quality) found no measurable loss. A build repeats its own output when the same requests follow the same start. A chat can differ in wording from the same chat run alone. [How a worker shares and trades experts](../architecture/expert-worker-compute.md)
+
+### Quality
+
+Wikitext KLD on the UD-IQ2_XXS pack across both hosts: 100 chunks, 25,500 scored tokens a build, each forced one at a time through decode.
+
+| Build | KLD | Change (95% interval) | Same top token | PPL |
+| --- | ---: | ---: | ---: | ---: |
+| `8f950ee94`, before sharing | 0.3301 | reference | 82.24% | 3.119 |
+| `068174789`, cards share the RAM experts | 0.3297 | -0.0004 (-0.0018 to +0.0009) | 82.20% | 3.120 |
+| `bd1c98fb5`, experts also trade homes | 0.3299 | -0.0002 (-0.0019 to +0.0015) | 82.29% | 3.124 |
+
+Neither change moved KLD by a measurable amount. Changes are paired by chunk. The [reference](../precision/quality.md) is the BF16 DeepSeek 1017 model, so the scores compare builds and do not rate this 1214 pack. The test covers plain text in short chunks, not images or long chats.
 
 ## Earlier results: DeepSeek 1017
 
