@@ -27,6 +27,14 @@ submissions; each participating GPU has its own bounded workspace and copy strea
 after all CPU writers and GPU streams have drained. A failure on one GPU does not skip another GPU's
 drain. Router weights and the final ordered reduction remain the coordinator's responsibility.
 
+The worker's cards also compute rows of the experts in its RAM: each copies some of them into staging slots,
+in launches of up to eight, while the CPU computes the others. How many of a token's RAM experts the CPU keeps
+is a table made at start from the prices in `prefill/cpu_split.hpp`: the CPU's threads against the slowest
+card's link, as the driver reports it, never timed. A token's split depends on its own routes alone, so its
+rows are the same bits whatever else is in the request, and the same on every start. Without a card, or with a
+link the driver cannot name, the CPU computes every RAM expert. The slots are allocated by the first request
+that needs them, inside the card's reserve, as the prompt path's workspaces are.
+
 The control driver uses nonblocking socket peeks to notice disconnect or pipelined input and a condition
 variable to wake immediately when computation ends. Execute has a fixed 30-second operation budget.
 Cancellation is cooperative; an already launched kernel finishes before its buffers or weights are released.

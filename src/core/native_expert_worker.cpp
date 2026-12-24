@@ -5,6 +5,7 @@
 #include "basalt/log.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/prefill/cpu_split.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <array>
@@ -23,11 +24,19 @@ struct Metadata {
     unsigned long long ptr[kExpertComputeRows]{};
     int32_t start[kExpertComputeRows + 1]{},count=0,dst[kExpertComputeRows]{},tok[kExpertComputeRows]{};
 };
+/// RAM experts one launch of a card reads from its staging slots. A request with more takes several launches in turn.
+constexpr int kStagedExperts = 8;
+/// One expert's rows on a card: its weights there, or in RAM and staged first.
+struct CardGroup {
+    core::ExpertResidentBlob blob;
+    std::vector<size_t> routes;
+};
 struct Gpu {
     int device=0; cudaStream_t stream=nullptr;
     std::vector<void*> memory;
     float *x=nullptr,*out=nullptr,*host=nullptr;
     void *act=nullptr,*scratch=nullptr;
+    uint8_t* staged=nullptr;
     Metadata* meta=nullptr;
     explicit Gpu(int d):device(d) {}
     ~Gpu() {
@@ -39,7 +48,7 @@ struct Gpu {
     }
     void* alloc(size_t bytes) {void* p=nullptr; cu(cudaMalloc(&p,bytes));memory.push_back(p);return p;}
     void init(int width,size_t act_bytes,size_t scratch_bytes,size_t max_rows) {
-        memory.reserve(5);
+        memory.reserve(6);
         cu(cudaSetDevice(device)); (void)core::device_info(device);
         cu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         x=(float*)alloc((size_t)width*kExpertComputeTokens*sizeof(float));
@@ -47,6 +56,15 @@ struct Gpu {
         size_t output_bytes=(size_t)width*max_rows*sizeof(float);
         out=(float*)alloc(output_bytes);meta=(Metadata*)alloc(sizeof(Metadata));
         cu(cudaHostAlloc((void**)&host,output_bytes,cudaHostAllocPortable));
+    }
+    /// Copies a RAM expert into staging slot `at`. The slots are made on first use: the load has filled the card up to the
+    /// reserve that holds them.
+    const uint8_t* stage(const core::ExpertResidentBlob& blob,int at,size_t stride) {
+        if(!staged) staged=(uint8_t*)alloc(stride*kStagedExperts);
+        auto* to=staged+(size_t)at*stride;
+        if(blob.split) cu(cudaMemcpyAsync(to,blob.data,blob.split,cudaMemcpyHostToDevice,stream));
+        cu(cudaMemcpyAsync(to+blob.split,blob.data+blob.split,blob.bytes-blob.split,cudaMemcpyHostToDevice,stream));
+        return to;
     }
 };
 struct WaitTotals {
@@ -89,10 +107,16 @@ public:
             scratch = std::max(scratch, kernels::native_expert_scratch_bytes(layouts_[i], max_rows));
         }
         if (!act || !scratch) throw std::runtime_error("no routed expert layouts");
-        for(const auto& p:store_.plan().pools) {
-            if(p.gpu<0) pool_=std::make_unique<kernels::cpu::ExpertPool>(kernels::cpu::start_pool_workers(0,false,kernels::cpu::PoolAffinity::All),kernels::cpu::PoolAffinity::All);
-            else {auto gpu=std::make_unique<Gpu>(p.gpu);gpu->init(spec_.width,act,scratch,max_rows);gpus_.emplace(p.gpu,std::move(gpu));}
+        const auto& pools=store_.plan().pools;
+        if(std::any_of(pools.begin(),pools.end(),[](const auto& p) {return p.gpu<0;}))
+            pool_=std::make_unique<kernels::cpu::ExpertPool>(kernels::cpu::start_pool_workers(0,false,kernels::cpu::PoolAffinity::All),kernels::cpu::PoolAffinity::All);
+        for(const auto& layer:spec_.layers) staged_stride_=std::max<size_t>(staged_stride_,(layer.bytes+255)&~uint64_t(255));
+        for(const auto& p:pools) if(p.gpu>=0) {
+            auto gpu=std::make_unique<Gpu>(p.gpu);
+            gpu->init(spec_.width,act,scratch,max_rows);
+            gpus_.emplace(p.gpu,std::move(gpu));
         }
+        price_shares();
     }
     bool execute(const core::ExpertComputeRequest& r,const std::atomic<bool>& cancel,core::ExpertComputeResult& out,std::string& err) override {
         const auto begin=Clock::now();
@@ -118,7 +142,8 @@ public:
         if(cancel.load()) {err="expert worker: cancelled";return false;}
         bool cpu_running=false;
         std::map<int,std::vector<size_t>> mapping;
-        std::map<int,Metadata> metadata;
+        std::map<int,std::vector<CardGroup>> groups;
+        std::map<int,std::vector<Metadata>> metadata;
         std::vector<uint8_t> quant;
         std::array<kernels::cpu::ExpertJobMulti,kExpertComputeRows> jobs{}; int njobs=0;
         auto& waits=waits_[r.tokens>1];
@@ -144,22 +169,22 @@ public:
                 quant.resize((size_t)r.tokens*fmt.act_bytes);
                 for(uint32_t t=0;t<r.tokens;++t) kernels::cpu::native_quant_act(fmt,r.activations.data()+(size_t)t*r.width,quant.data()+(size_t)t*fmt.act_bytes);
             }
+            const auto on_card=card_routes(r,blobs);
+            std::map<int,int> copies;
+            for(const auto& [d,gpu]:gpus_) copies[d]=0;
             for(const auto& [expert,blob]:blobs) {
-                if(blob.gpu<0) {
-                    kernels::cpu::ExpertJobMulti* job=nullptr;
-                    for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
-                        if(!job || job->nt==kernels::cpu::MAXT) {job=&jobs[njobs++];job->blob=blob.data;}
-                        job->nact[job->nt]=quant.data()+(size_t)(r.routes[i].row/r.picks)*fmt.act_bytes;
-                        job->out[job->nt]=result.values.data()+i*r.width;++job->nt;++result.cpu_rows;
-                    }
-                } else {
-                    auto& m=metadata[blob.gpu];auto& rows=mapping[blob.gpu];
-                    m.ptr[m.count]=(unsigned long long)blob.data;m.start[m.count]=(int32_t)rows.size();
-                    for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
-                        const size_t at=rows.size();m.dst[at]=(int32_t)at;m.tok[at]=(int32_t)(r.routes[i].row/r.picks);rows.push_back(i);++result.gpu_rows;
-                    }
-                    m.start[++m.count]=(int32_t)rows.size();
+                CardGroup group{blob,{}};
+                kernels::cpu::ExpertJobMulti* job=nullptr;
+                for(size_t i=0;i<r.routes.size();++i) if(r.routes[i].expert==expert) {
+                    if(on_card[i]) {group.routes.push_back(i);++result.gpu_rows;continue;}
+                    if(!job || job->nt==kernels::cpu::MAXT) {job=&jobs[njobs++];job->blob=blob.data;}
+                    job->nact[job->nt]=quant.data()+(size_t)(r.routes[i].row/r.picks)*fmt.act_bytes;
+                    job->out[job->nt]=result.values.data()+i*r.width;++job->nt;++result.cpu_rows;
                 }
+                if(group.routes.empty()) continue;
+                if(blob.gpu>=0) {groups[blob.gpu].push_back(std::move(group));continue;}
+                const auto card=std::min_element(copies.begin(),copies.end(),[](const auto& a,const auto& b) {return a.second<b.second;});
+                ++card->second;groups[card->first].push_back(std::move(group));
             }
             result.prepare_us=us(begin); const auto submit=Clock::now();
             if(njobs) {
@@ -167,16 +192,33 @@ public:
                 waits.cpu_submit_us+=us(submit);
             }
             const size_t launch_rows = row_capacity(r.tokens * (size_t)r.picks);
-            for(const auto& [d,m]:metadata) {
+            for(auto& [d,work]:groups) {
                 if(cancel.load()) break;
-                auto& gpu=*gpus_.at(d);cu(cudaSetDevice(d));
+                auto& gpu=*gpus_.at(d);auto& rows=mapping[d];cu(cudaSetDevice(d));
                 cu(cudaMemcpyAsync(gpu.x,r.activations.data(),r.activations.size()*4,cudaMemcpyHostToDevice,gpu.stream));
-                cu(cudaMemcpyAsync(gpu.meta,&m,sizeof(m),cudaMemcpyHostToDevice,gpu.stream));
                 kernels::native_expert_act_rows(fmt,gpu.x,r.tokens,gpu.act,gpu.stream);
-                kernels::native_expert_grouped(layouts_[r.layer],gpu.meta->ptr,gpu.meta->start,&gpu.meta->count,
-                    gpu.meta->dst,gpu.meta->tok,launch_rows,launch_rows,gpu.act,gpu.scratch,gpu.out,gpu.stream,m.count);
+                auto& launches=metadata[d];launches.reserve(work.size());
+                for(size_t next=0;next<work.size();) {
+                    auto& m=launches.emplace_back();int entries=0;
+                    for(int staged=0;next<work.size();++next) {
+                        const auto& [blob,routes]=work[next];
+                        const uint8_t* weights=blob.data;
+                        if(blob.gpu<0) {
+                            if(staged==kStagedExperts) break;
+                            weights=gpu.stage(blob,staged++,staged_stride_);
+                        }
+                        m.ptr[m.count]=(unsigned long long)weights;
+                        for(size_t i:routes) {
+                            m.dst[entries]=(int32_t)rows.size();m.tok[entries++]=(int32_t)(r.routes[i].row/r.picks);rows.push_back(i);
+                        }
+                        m.start[++m.count]=entries;
+                    }
+                    cu(cudaMemcpyAsync(gpu.meta,&m,sizeof(m),cudaMemcpyHostToDevice,gpu.stream));
+                    kernels::native_expert_grouped(layouts_[r.layer],gpu.meta->ptr,gpu.meta->start,&gpu.meta->count,
+                        gpu.meta->dst,gpu.meta->tok,launch_rows,launch_rows,gpu.act,gpu.scratch,gpu.out,gpu.stream,m.count);
+                }
                 cu(cudaGetLastError());
-                cu(cudaMemcpyAsync(gpu.host,gpu.out,mapping[d].size()*r.width*4,cudaMemcpyDeviceToHost,gpu.stream));
+                cu(cudaMemcpyAsync(gpu.host,gpu.out,rows.size()*r.width*4,cudaMemcpyDeviceToHost,gpu.stream));
             }
             result.submit_us=us(submit);const auto waiting=Clock::now();drain();result.drain_us=us(waiting);
             if(cancel.load()) {err="expert worker: cancelled";return false;}
@@ -191,6 +233,26 @@ public:
         }
     }
 private:
+    void price_shares() {
+        cpu_share_.resize(spec_.layers.size());
+        if(!pool_) return;
+        std::vector<double> links;
+        for(const auto& [d,gpu]:gpus_) links.push_back(core::device_rates(d).link_bytes);
+        const double link=links.empty() ? 0 : *std::min_element(links.begin(),links.end());
+        const auto rates=prefill::cpu_bus_rates(pool_->workers()+1,link);   // finishing a batch, the driver works beside the pool
+        for(size_t l=0;l<cpu_share_.size();++l) for(int n=0;n<=spec_.picks;++n)
+            cpu_share_[l][(size_t)n]=(uint8_t)(link>0 ? prefill::cpu_take(rates,(double)spec_.layers[l].bytes,n,std::vector<int>((size_t)n,1)) : n);
+    }
+    /// Which routes the cards compute: those to their own experts, and of each token's routes to RAM experts the ones
+    /// `cpu_share_` leaves them. A token's split reads its own routes alone, so its rows never depend on the request's others.
+    std::vector<uint8_t> card_routes(const core::ExpertComputeRequest& r,const std::map<uint32_t,core::ExpertResidentBlob>& blobs) const {
+        std::vector<uint8_t> on_card(r.routes.size());
+        std::array<int,kExpertComputeTokens> ram{};
+        for(const auto& route:r.routes) ram[route.row/r.picks]+=blobs.at(route.expert).gpu<0;
+        for(uint32_t t=0;t<r.tokens;++t) ram[t]-=cpu_share_[r.layer][(size_t)ram[t]];
+        for(size_t i=0;i<r.routes.size();++i) on_card[i]=blobs.at(r.routes[i].expert).gpu>=0 || ram[r.routes[i].row/r.picks]-->0;
+        return on_card;
+    }
     ExpertPrefillWorker prefill_;
     std::array<WaitTotals,2> waits_{};
     NativeWorkerSpec spec_;
@@ -199,6 +261,9 @@ private:
     std::vector<kernels::NativeExpertLayout> layouts_;
     std::unique_ptr<kernels::cpu::ExpertPool> pool_;
     std::map<int,std::unique_ptr<Gpu>> gpus_;
+    size_t staged_stride_=0;
+    /// [layer][n]: of a token's `n` RAM experts, how many the CPU computes while the cards take the rest.
+    std::vector<std::array<uint8_t,kExpertComputePicks+1>> cpu_share_;
 };
 }
 std::unique_ptr<ExpertWorkerExecutor> make_native_expert_worker(NativeWorkerSpec spec,
