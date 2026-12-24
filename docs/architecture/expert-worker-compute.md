@@ -30,10 +30,24 @@ drain. Router weights and the final ordered reduction remain the coordinator's r
 The worker's cards also compute rows of the experts in its RAM: each copies some of them into staging slots,
 in launches of up to eight, while the CPU computes the others. How many of a token's RAM experts the CPU keeps
 is a table made at start from the prices in `prefill/cpu_split.hpp`: the CPU's threads against the slowest
-card's link, as the driver reports it, never timed. A token's split depends on its own routes alone, so its
-rows are the same bits whatever else is in the request, and the same on every start. Without a card, or with a
+card's link, as the driver reports it, never timed. Between the same homes a token's split depends on its own
+routes alone, so its rows are the same bits whatever else is in the request. Without a card, or with a
 link the driver cannot name, the CPU computes every RAM expert. The slots are allocated by the first request
 that needs them, inside the card's reserve, as the prompt path's workspaces are.
+
+Which experts a text uses follows its subject, so the homes chosen at load fit no chat for long. While
+generating, a worker counts the routes it computes, each layer apart and fading as its tokens pass, and lets a
+RAM expert trade homes with a card expert of its layer once it is used clearly more, at most one trade a
+request. The arriving expert's rows are computed on that card, from a slot of its own; behind the request, the
+card expert's weights are copied to the RAM it leaves and the arrival moves from the slot into its home. The
+next request for that layer waits until the trade is done. Trades stay inside one machine and between experts
+of one size, so ownership, the placement report and every pool's size do not change. Prompt blocks are not
+counted; they use the homes as they find them.
+
+The CPU's and the cards' rows of one expert differ in their last bits, so with trades a request's rows depend
+on the requests before it. The trades follow counts, never times: the same requests from the same start make
+the same trades and return the same bits. `basalt worker --fixed-homes` keeps every expert where it was
+loaded.
 
 The control driver uses nonblocking socket peeks to notice disconnect or pipelined input and a condition
 variable to wake immediately when computation ends. Execute has a fixed 30-second operation budget.
@@ -41,7 +55,7 @@ Cancellation is cooperative; an already launched kernel finishes before its buff
 There is no reconnection, replay or partial result publication. Error code 5 identifies execution failure;
 its detailed local error is not sent as an untrusted network string.
 
-Diagnostic `worker-check --execute` loads assigned weights, selects owned experts from available CPU/GPU
+Diagnostic `worker-check --execute`, against a worker with `--fixed-homes`, loads assigned weights, selects owned experts from available CPU/GPU
 pools in early/middle/late routed layers, and checks 1/2/4/8-token windows with identical input at every
 position. Each row must match its one-token output bitwise. JSON records input/output hashes, row counts,
 round-trip time and the executor's host stages. These timings are functional observations, not engine

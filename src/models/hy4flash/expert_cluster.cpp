@@ -88,11 +88,11 @@ bool cluster_expert_catalog(const Pack& pack, core::ExpertCatalog& out, std::str
 }
 
 std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(
-    const std::string& path, const core::ExpertStore& store, std::string& err) {
+    const std::string& path, core::ExpertStore& store, bool swap_homes, std::string& err) {
     Pack pack;
     core::NativeWorkerSpec spec;
     if (!open_pack(path, pack, err) || !native_worker_spec(pack, spec, err)) return nullptr;
-    return core::make_native_expert_worker(std::move(spec), store, err);
+    return core::make_native_expert_worker(std::move(spec), store, swap_homes, err);
 }
 
 bool Session::moe_cluster(int layer, int rows, std::string& err) {

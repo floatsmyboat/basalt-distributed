@@ -579,7 +579,7 @@ public:
     virtual Result expert_catalog(const std::string&, core::ExpertCatalog&) const {
         return {Status::NotImplemented, "this architecture has no expert inventory"};
     }
-    virtual std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(const std::string&,const core::ExpertStore&,std::string& err) const {
+    virtual std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(const std::string&,core::ExpertStore&,bool /*swap_homes*/,std::string& err) const {
         err="this architecture has no worker executor";return nullptr;
     }
     /// The model a start runs, before its plan; null for a model with its own start (run()).

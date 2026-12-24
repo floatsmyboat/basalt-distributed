@@ -4,7 +4,7 @@
 
 namespace basalt::models::glm5next {
 std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(const std::string& path,
-                                                              const core::ExpertStore& store, std::string& err) {
+                                                              core::ExpertStore& store, bool swap_homes, std::string& err) {
     Pack pack;
     if (!open_pack(path, pack, err)) return nullptr;
     const auto& g = pack.geo;
@@ -15,6 +15,6 @@ std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(const std::string
         const float limit = (size_t)l < g.clamp_exp.size() ? g.clamp_exp[l] : 0.f;
         spec.layers[l] = {layer.gu_type, layer.d_type, layer.blob_bytes, limit};
     }
-    return core::make_native_expert_worker(std::move(spec), store, err);
+    return core::make_native_expert_worker(std::move(spec), store, swap_homes, err);
 }
 }  // namespace basalt::models::glm5next

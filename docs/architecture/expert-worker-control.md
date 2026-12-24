@@ -1,6 +1,8 @@
 # Expert worker bootstrap control
 
-`basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID` accepts one coordinator connection.
+`basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID [--fixed-homes]` accepts one coordinator
+connection. `--fixed-homes` keeps each expert in the memory it was loaded to; without it, experts
+[trade homes](expert-worker-compute.md) as generation uses them.
 `basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID` checks that connection and
 closes it. Endpoints are numeric IPv4; a listener can use port zero and reports the assigned port as JSON.
 The host ID selects the worker's intended share of the deterministic main-expert placement. The resource

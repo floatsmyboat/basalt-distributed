@@ -18,7 +18,7 @@ public:
     virtual void unload() noexcept=0;
 };
 
-/// A worker's immutable main-expert homes. Allocations are published only after loading and admission succeed.
+/// A worker's main-expert homes. Allocations are published only after loading and admission succeed.
 /// RAM is page-locked; failed pins and budgets are refusals. No file-backed fallback exists.
 class ExpertStore final : public ExpertWeightLoader {
 public:
@@ -31,6 +31,9 @@ public:
     bool ready() const;
     /// A process-local pointer only, on the pool's device or in pinned RAM. Null until the whole load succeeds.
     ExpertResidentBlob expert(ExpertKey key) const;
+    /// Trades the homes of a RAM expert and a card expert of the same size. `arrived`: the RAM expert's weights, already on
+    /// that card. The copies are queued on `stream`; until they are done nothing may read either expert or write `arrived`.
+    bool exchange(ExpertKey ram,ExpertKey card,const uint8_t* arrived,void* stream,std::string& err);
     const ExpertLoadPlan& plan() const;
 private:
     struct Impl;

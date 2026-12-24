@@ -58,6 +58,12 @@ basalt_embed_manifest(expert_store_test)
 basalt_gpu_test(NAME expert_store_test COMMAND expert_store_test)
 set_tests_properties(expert_store_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+# which experts of a worker trade homes: the counting rule (CPU only)
+add_executable(expert_swaps_test tests/core/expert_swaps_test.cpp)
+target_link_libraries(expert_swaps_test PRIVATE expert_tier)
+basalt_embed_manifest(expert_swaps_test)
+basalt_cpu_test(NAME expert_swaps_test COMMAND expert_swaps_test)
+
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp
   tests/platform/memory_thp_test.cpp)

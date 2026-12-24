@@ -13,7 +13,6 @@
 #include <array>
 #include <chrono>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <thread>
 
@@ -33,11 +32,23 @@ struct ExpertStore::Impl {
     std::vector<uint8_t*> memory;   ///< each pool's base, in `ram` or on its device
     std::vector<RamAllocation> ram;
     std::vector<RamPin> pins;
-    std::map<ExpertKey,size_t> lookup;
+    size_t experts=0;               ///< a row of `lookup`: the largest expert number and one
+    std::vector<int32_t> lookup;    ///< [layer][expert] -> its entry of the plan, -1 for one this host does not own
     bool ready=false;
     Impl(std::string p,ExpertLoadPlan s):path(std::move(p)),plan(std::move(s)),memory(plan.pools.size(),nullptr),
         ram(plan.pools.size()),pins(plan.pools.size()) {
-        for(size_t i=0;i<plan.entries.size();++i) lookup.emplace(plan.entries[i].key,i);
+        size_t layers=0;
+        for(const auto& entry:plan.entries) {
+            layers=std::max<size_t>(layers,entry.key.layer+1);
+            experts=std::max<size_t>(experts,entry.key.expert+1);
+        }
+        lookup.assign(layers*experts,-1);
+        for(size_t i=0;i<plan.entries.size();++i) lookup[plan.entries[i].key.layer*experts+plan.entries[i].key.expert]=(int32_t)i;
+    }
+    ExpertLoadEntry* find(ExpertKey key) {
+        const size_t at=key.layer*experts+key.expert;
+        if(!ready || key.set!=ExpertSet::Main || key.expert>=experts || at>=lookup.size() || lookup[at]<0) return nullptr;
+        return &plan.entries[(size_t)lookup[at]];
     }
     void release() noexcept {
         ready=false;
@@ -86,12 +97,30 @@ void ExpertStore::unload() noexcept { impl_->release(); }
 bool ExpertStore::ready() const { return impl_->ready; }
 const ExpertLoadPlan& ExpertStore::plan() const {return impl_->plan;}
 ExpertResidentBlob ExpertStore::expert(ExpertKey key) const {
-    const auto found=impl_->lookup.find(key);
-    if(!ready() || found==impl_->lookup.end()) return {};
-    const auto& entry=impl_->plan.entries[found->second];
-    const int32_t gpu=impl_->plan.pools[entry.pool].gpu;
-    const uint64_t next=kRamSlice-entry.offset%kRamSlice;
-    return {impl_->memory[entry.pool]+entry.offset,entry.bytes,gpu,gpu<0 && next<entry.bytes?next:0};
+    const auto* entry=impl_->find(key);
+    if(!entry) return {};
+    const int32_t gpu=impl_->plan.pools[entry->pool].gpu;
+    const uint64_t next=kRamSlice-entry->offset%kRamSlice;
+    return {impl_->memory[entry->pool]+entry->offset,entry->bytes,gpu,gpu<0 && next<entry->bytes?next:0};
+}
+bool ExpertStore::exchange(ExpertKey ram,ExpertKey card,const uint8_t* arrived,void* stream,std::string& err) {
+    const auto from=expert(ram),to=expert(card);
+    if(!from.data || !to.data || from.gpu>=0 || to.gpu<0 || from.bytes!=to.bytes) {
+        err="expert store: only a RAM expert and a card expert of one size trade homes";return false;
+    }
+    auto &in=*impl_->find(ram),&out=*impl_->find(card);
+    auto* const host=impl_->memory[in.pool]+in.offset;
+    auto* const slot=impl_->memory[out.pool]+out.offset;
+    const auto queue=(cudaStream_t)stream;
+    // A copy that fails part way leaves a home without its weights, and the store with nothing to compute from.
+    impl_->ready=false;
+    if((from.split && !check(cudaMemcpyAsync(host,slot,from.split,cudaMemcpyDeviceToHost,queue),"copy an expert to RAM",err)) ||
+       !check(cudaMemcpyAsync(host+from.split,slot+from.split,from.bytes-from.split,cudaMemcpyDeviceToHost,queue),"copy an expert to RAM",err) ||
+       !check(cudaMemcpyAsync(slot,arrived,to.bytes,cudaMemcpyDeviceToDevice,queue),"move an expert into its home",err)) return false;
+    std::swap(in.pool,out.pool);
+    std::swap(in.offset,out.offset);
+    impl_->ready=true;
+    return true;
 }
 bool ExpertStore::load(const std::atomic<bool>& cancel,ExpertLoadReport& report,std::string& err) {
     auto& m=*impl_;

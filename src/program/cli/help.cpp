@@ -23,7 +23,7 @@ void usage() {
                  "    prints the engine version\n"
                  "basalt plan-experts --model FILE.basalt --resources FILE.json\n"
                  "    metadata-only diagnostic: writes main-expert ownership and per-host capacity as JSON; no inference\n"
-                 "basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID\n"
+                 "basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID [--fixed-homes]\n"
                  "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID\n"
                  "    checks worker control; --load admits weights, --execute also checks native expert rows\n"
                  "basalt config check FILE [--json] [--python PY]\n"

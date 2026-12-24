@@ -103,8 +103,8 @@ public:
         return {};
     }
     std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(
-        const std::string& path, const core::ExpertStore& store, std::string& err) const override {
-        return make_expert_worker(path, store, err);
+        const std::string& path, core::ExpertStore& store, bool swap_homes, std::string& err) const override {
+        return make_expert_worker(path, store, swap_homes, err);
     }
 
     // the routing order of the experts: decode routing over prose, code, conversation, structured output and agent turns

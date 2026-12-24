@@ -52,30 +52,43 @@ void cpu_reference(const kernels::cpu::NativeFmt& f,const std::vector<uint8_t>& 
     kernels::cpu::native_quant_h(f,ff.data(),hq.data());const void* h[]={hq.data()};float* out[]={output};
     kernels::cpu::native_down_rows(f,blob.data(),h,1,out,0,(int)f.n_embd);
 }
-/// Experts homed on `cards` cards and, with `ram`, in RAM.
-int parity(const char* path,int cards,bool ram) {
-    std::string err;glm::Pack pack;check(glm::open_pack(path,pack,err),err.c_str());if(errors)return 1;
-    core::ExpertCatalog catalog;check(glm::read_expert_catalog(path,catalog,err),err.c_str());if(errors)return 1;
-    const auto& g=pack.geo;
+/// Eight experts each of an early, a middle and a late layer.
+struct Sample {
+    glm::Pack pack;
     std::vector<uint32_t> layers;
+    std::set<uint32_t> selected;
+    core::ExpertCatalog subset;
+    core::ExpertLoadPlan plan;
+    std::map<core::ExpertKey,std::vector<uint8_t>> source;
+};
+/// Homes them on `cards` cards and, with `ram`, in RAM.
+bool place(const char* path,int cards,bool ram,Sample& out) {
+    std::string err;auto& [pack,layers,selected,subset,plan,source]=out;
+    check(glm::open_pack(path,pack,err),err.c_str());if(errors)return false;
+    core::ExpertCatalog catalog;check(glm::read_expert_catalog(path,catalog,err),err.c_str());if(errors)return false;
     for(const auto& b:catalog.experts) if(b.key.set==core::ExpertSet::Main && (layers.empty() || layers.back()!=b.key.layer)) layers.push_back(b.key.layer);
-    std::set<uint32_t> selected{layers.front(),layers[layers.size()/2],layers.back()};
-    core::ExpertCatalog subset;core::ExpertPlacement homes;
+    selected={layers.front(),layers[layers.size()/2],layers.back()};
+    core::ExpertPlacement homes;
     for(const auto& b:catalog.experts) if(b.key.set==core::ExpertSet::Main && selected.count(b.key.layer) && b.key.expert<8) {
         subset.experts.push_back(b);homes.owners.push_back({b.key,{0,(int32_t)(b.key.expert%(cards+ram))-ram}});
     }
     core::ExpertHostBudget host{0,{2ull<<30,0},{}};
     for(int d=0;d<cards;++d) host.gpus.push_back({d,{512ull<<20,0}});
-    core::ExpertLoadPlan plan;check(core::expert_load_plan(pack.file.file_bytes(),subset,{host},homes,0,plan,err),err.c_str());if(errors)return 1;
-    core::ExpertStore store(path,plan);auto worker=glm::make_expert_worker(path,store,err);check(worker!=nullptr,err.c_str());if(errors)return 1;
-    std::atomic<bool> cancel{false};core::ExpertLoadReport load;
-    check(store.load(cancel,load,err),err.c_str());if(errors)return 1;
-    std::map<core::ExpertKey,std::vector<uint8_t>> source;
-    size_t max_blob=0,max_act=0,max_scratch=0;
+    check(core::expert_load_plan(pack.file.file_bytes(),subset,{host},homes,0,plan,err),err.c_str());if(errors)return false;
     for(const auto& b:subset.experts){
         auto& bytes=source[b.key];bytes.resize(b.bytes);
-        check(core::read_range_at(core::FileRange(path),b.file_offset,bytes.data(),b.bytes,err),err.c_str());max_blob=std::max<size_t>(max_blob,b.bytes);
+        check(core::read_range_at(core::FileRange(path),b.file_offset,bytes.data(),b.bytes,err),err.c_str());
     }
+    return !errors;
+}
+int parity(const char* path,int cards,bool ram) {
+    Sample sample;if(!place(path,cards,ram,sample))return 1;
+    const auto& [pack,layers,selected,subset,plan,source]=sample;const auto& g=pack.geo;std::string err;
+    core::ExpertStore store(path,plan);auto worker=glm::make_expert_worker(path,store,false,err);check(worker!=nullptr,err.c_str());if(errors)return 1;
+    std::atomic<bool> cancel{false};core::ExpertLoadReport load;
+    check(store.load(cancel,load,err),err.c_str());if(errors)return 1;
+    size_t max_blob=0,max_act=0,max_scratch=0;
+    for(const auto& b:subset.experts) max_blob=std::max<size_t>(max_blob,b.bytes);
     std::map<uint32_t,kernels::cpu::NativeFmt> formats;
     for(auto l:selected){
         const auto& e=pack.experts[l];auto& f=formats[l];const float clamp=l<g.clamp_exp.size()?g.clamp_exp[l]:0;
@@ -101,9 +114,9 @@ int parity(const char* path,int cards,bool ram) {
             const float* actual=result.values.data()+i*r.width;
             const auto same=[&]{return !std::memcmp(expected.data(),actual,expected.size()*4);};
             // a RAM expert's row comes from the CPU, or from a card the expert was copied to
-            if(blob.gpu<0)cpu_reference(formats[layer],source[key],input,expected.data());
+            if(blob.gpu<0)cpu_reference(formats[layer],source.at(key),input,expected.data());
             if(blob.gpu<0 && (cards==0 || same()))++cpu_rows;
-            else {refs[std::max(blob.gpu,0)]->run(formats[layer],source[key],input,expected.data());shared+=blob.gpu<0;}
+            else {refs[std::max(blob.gpu,0)]->run(formats[layer],source.at(key),input,expected.data());shared+=blob.gpu<0;}
             for(size_t c=0;c<expected.size();++c)max_error=std::max(max_error,(double)std::fabs(expected[c]-actual[c]));
             check(same(),"worker row bitwise matches an independent native call");++checked;
         }
@@ -127,13 +140,61 @@ int parity(const char* path,int cards,bool ram) {
     std::printf("worker parity, %d cards%s: %llu rows, %llu of RAM experts on a card, max absolute error %.9g, %d failures, %.3f s\n",cards,ram?" and RAM":"",(unsigned long long)checked,(unsigned long long)shared,max_error,errors,std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count());
     return errors?1:0;
 }
+/// Routes that move from some experts to others: the ones in use come to the cards, and every expert keeps its weights.
+int trades(const char* path,int cards) {
+    Sample sample;if(!place(path,cards,true,sample))return 1;
+    const auto& g=sample.pack.geo;std::string err;
+    std::vector<std::vector<float>> runs[2];
+    std::vector<int32_t> homes[2];
+    size_t arrived=0;
+    for(int run=0;run<2;++run) {
+        core::ExpertStore store(path,sample.plan);auto worker=glm::make_expert_worker(path,store,true,err);check(worker!=nullptr,err.c_str());if(errors)return 1;
+        std::atomic<bool> cancel{false};core::ExpertLoadReport load;check(store.load(cancel,load,err),err.c_str());if(errors)return 1;
+        const auto home=[&](uint32_t layer,uint32_t e){return store.expert({core::ExpertSet::Main,layer,e}).gpu;};
+        const auto generate=[&](uint32_t layer,const std::vector<uint32_t>& experts,uint32_t nt) {
+            core::ExpertComputeRequest r;r.layer=layer;r.width=g.n_embd;r.tokens=nt;r.picks=(uint32_t)experts.size();
+            for(uint32_t t=0;t<nt;++t) {
+                for(int c=0;c<g.n_embd;++c) r.activations.push_back((float)((c*31+(int)t*7)%129-64)/64.f);
+                for(uint32_t k=0;k<r.picks;++k) r.routes.push_back({experts[k],t*r.picks+k});
+            }
+            core::ExpertComputeResult result;check(worker->execute(r,cancel,result,err),err.c_str());
+            check(result.cpu_rows+result.gpu_rows==r.routes.size(),"every row counted where it ran");
+            runs[run].push_back(std::move(result.values));
+        };
+        std::map<uint32_t,std::vector<uint32_t>> ram;
+        for(auto layer:sample.selected) for(uint32_t e=0;e<8;++e) if(home(layer,e)<0) ram[layer].push_back(e);
+        const auto arrives=[&](uint32_t layer,uint32_t e) {check(home(layer,e)>=0,"an expert in steady use comes to a card");arrived+=home(layer,e)>=0;};
+        for(const auto& [layer,experts]:ram) {
+            const std::vector<uint32_t> used(experts.begin(),experts.begin()+2);
+            generate(layer,used,1);
+            check(home(layer,used[0])<0 && home(layer,used[1])<0,"one use moves nothing");
+            for(uint32_t step=0;step<6;++step) generate(layer,used,step%2+1);
+            for(auto e:used) arrives(layer,e);
+        }
+        // every layer trades in the same steps: more trades at once than a card has slots, and layers whose trade still runs
+        for(int step=0;step<6;++step) for(const auto& [layer,experts]:ram) generate(layer,{experts.back()},1);
+        for(const auto& [layer,experts]:ram) arrives(layer,experts.back());
+        for(const auto& [key,bytes]:sample.source) {
+            const auto blob=store.expert(key);homes[run].push_back(blob.gpu);
+            generate(key.layer,{key.expert},1);   // the layer's trades are done
+            const auto now=store.expert(key);std::vector<uint8_t> actual(bytes.size());
+            if(now.gpu<0) std::memcpy(actual.data(),now.data,actual.size());
+            else cu(cudaMemcpy(actual.data(),now.data,actual.size(),cudaMemcpyDeviceToHost));
+            check(actual==bytes,"an expert keeps its weights where it went");
+        }
+        worker.reset();store.unload();
+    }
+    check(homes[0]==homes[1] && runs[0]==runs[1],"the same requests from the same start make the same trades and rows");
+    std::printf("worker trades, %d cards: %zu experts in use came to a card, %d failures\n",cards,arrived,errors);
+    return errors?1:0;
+}
 }
 int main(int argc,char** argv){
     const char* path=argc>1?argv[1]:std::getenv("GLM5NEXT_TINY_PACK");
     if(!path || core::device_count()==0) return 77;
     try {
         const int cards=std::min(2,core::device_count());
-        if(parity(path,cards,true) || parity(path,0,true) || parity(path,cards,false)) return 1;
+        if(parity(path,cards,true) || parity(path,0,true) || parity(path,cards,false) || trades(path,1) || trades(path,cards)) return 1;
     }catch(const std::exception& e){std::printf("FAIL: %s\n",e.what());return 1;}
     return 0;
 }

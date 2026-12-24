@@ -48,10 +48,38 @@ void split_expert() {
     std::filesystem::remove(path);
 }
 
+// A RAM expert and a card expert trade places: each is whole in its new home, and unequal ones stay where they are.
+void exchange(const TestFile& file) {
+    constexpr uint64_t bytes=(4ull<<20)+77;
+    const auto key=[](uint32_t e) {return ExpertKey{ExpertSet::Main,1,e};};
+    ExpertCatalog catalog{{{key(0),bytes,4099},{key(1),bytes,6ull<<20},{key(2),bytes-1,12ull<<20}}};
+    ExpertPlacement placement;
+    placement.owners={{key(0),{0,-1}},{key(1),{0,0}},{key(2),{0,0}}};
+    ExpertLoadPlan plan;
+    std::string err;
+    check(expert_load_plan(file.bytes.size(),catalog,{{0,{1ull<<30,0},{{0,{1ull<<30,0}}}}},placement,0,plan,err),"exchange load plan");
+    ExpertStore store(file.path,plan);
+    std::atomic<bool> cancel{false};
+    ExpertLoadReport report;
+    void* arrived=nullptr;
+    check(store.load(cancel,report,err) && cudaMalloc(&arrived,bytes)==cudaSuccess,err.c_str());
+    const auto ram=store.expert(key(0)),card=store.expert(key(1));
+    check(!store.exchange(key(1),key(0),(const uint8_t*)arrived,nullptr,err) && !store.exchange(key(0),key(2),(const uint8_t*)arrived,nullptr,err) &&
+          store.expert(key(0)).data==ram.data,"only a RAM expert and a card expert of one size trade");
+    check(cudaMemcpy(arrived,ram.data,bytes,cudaMemcpyHostToDevice)==cudaSuccess &&
+          store.exchange(key(0),key(1),(const uint8_t*)arrived,nullptr,err) && cudaStreamSynchronize(nullptr)==cudaSuccess,err.c_str());
+    check(store.expert(key(0)).data==card.data && store.expert(key(0)).gpu==0 && store.expert(key(1)).data==ram.data && store.expert(key(1)).gpu<0,"the homes trade");
+    std::vector<uint8_t> back(bytes);
+    check(cudaMemcpy(back.data(),card.data,bytes,cudaMemcpyDeviceToHost)==cudaSuccess && !std::memcmp(back.data(),file.bytes.data()+4099,bytes),"the RAM expert is whole on the card");
+    check(!std::memcmp(ram.data,file.bytes.data()+(6ull<<20),bytes),"the card expert is whole in RAM");
+    cudaFree(arrived);
+}
+
 int main() {
     if(!has_device()) return 77;
     split_expert();
     TestFile file(24ull<<20);
+    exchange(file);
     ExpertCatalog catalog{{{{ExpertSet::Main,3,0},(8ull<<20)+17,4099},
                            {{ExpertSet::Main,3,1},65536,9ull<<20},
                            {{ExpertSet::Main,4,0},(8ull<<20)+13,10ull<<20},

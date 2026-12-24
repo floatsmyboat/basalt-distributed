@@ -11,5 +11,5 @@ struct Pack;
 
 bool cluster_expert_catalog(const Pack& pack, core::ExpertCatalog& out, std::string& err);
 std::unique_ptr<core::ExpertWorkerExecutor> make_expert_worker(
-    const std::string& path, const core::ExpertStore& store, std::string& err);
+    const std::string& path, core::ExpertStore& store, bool swap_homes, std::string& err);
 }

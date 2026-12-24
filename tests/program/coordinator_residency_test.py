@@ -98,7 +98,7 @@ def main():
                     log = stack.enter_context((root / f"{mode}-worker-{host}.log").open("w"))
                     logs.append(Path(log.name))
                     child = subprocess.Popen([engine, "worker", "--listen", "127.0.0.1:0", "--model", str(pack),
-                                              "--resources", str(resource), "--host", str(host)],
+                                              "--resources", str(resource), "--host", str(host), "--fixed-homes"],
                                              stdout=subprocess.PIPE, stderr=log, text=True)
                     children.append(child)
                     line = queue.Queue()

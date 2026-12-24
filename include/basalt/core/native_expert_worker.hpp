@@ -20,6 +20,8 @@ struct NativeWorkerSpec {
     bool gpu_prefill = false;
 };
 
+/// `swap_homes`: RAM experts that generation uses often trade homes with card experts it does not. Which processor computes
+/// an expert, and with it the last bits of its rows, then depends on the requests before.
 std::unique_ptr<ExpertWorkerExecutor> make_native_expert_worker(
-    NativeWorkerSpec spec, const ExpertStore& store, std::string& err);
+    NativeWorkerSpec spec, ExpertStore& store, bool swap_homes, std::string& err);
 }

@@ -32,15 +32,15 @@ class ResidentWeights final:public core::ExpertWeightLoader,public core::ExpertW
 public:
     ResidentWeights(const std::string& path,const model::ModelAdapter& adapter,const core::ExpertCatalog& catalog,
                     const std::vector<core::ExpertHostBudget>& hosts,const core::ExpertPlacement& placement,
-                    core::ExpertWorkerIdentity identity,uint64_t file_bytes)
-        :path_(path),adapter_(adapter),catalog_(catalog),hosts_(hosts),placement_(placement),identity_(identity),file_bytes_(file_bytes) {}
+                    core::ExpertWorkerIdentity identity,uint64_t file_bytes,bool swap_homes)
+        :path_(path),adapter_(adapter),catalog_(catalog),hosts_(hosts),placement_(placement),identity_(identity),file_bytes_(file_bytes),swap_homes_(swap_homes) {}
     bool load(const std::atomic<bool>& cancel,core::ExpertLoadReport& report,std::string& err) override {
         report={}; report.status=core::ExpertLoadStatus::Refused;
         core::ExpertLoadPlan plan;
         bool ok=verify(err) && core::expert_load_plan(file_bytes_,catalog_,hosts_,placement_,identity_.host,plan,err);
         if(ok) {
             store_=std::make_unique<core::ExpertStore>(path_,std::move(plan));
-            executor_=adapter_.expert_executor(path_,*store_,err);
+            executor_=adapter_.expert_executor(path_,*store_,swap_homes_,err);
             ok=executor_ && store_->load(cancel,report,err);
             if(ok && !verify(err)) { store_->unload(); report.status=core::ExpertLoadStatus::Failed; ok=false; }
         }
@@ -75,24 +75,28 @@ private:
     const core::ExpertPlacement& placement_;
     core::ExpertWorkerIdentity identity_;
     uint64_t file_bytes_;
+    bool swap_homes_;
     std::unique_ptr<core::ExpertStore> store_;
     std::unique_ptr<core::ExpertWorkerExecutor> executor_;
 };
 }
 int worker_subcommand(int argc,char** argv,bool check) {
     std::map<std::string,std::string> args;
-    bool load=false,compute=false;
+    bool load=false,compute=false,fixed_homes=false;
     for (int i=2;i<argc;++i) {
         const std::string arg=argv[i];
         if (arg=="--help" || arg=="-h") {
-            std::printf("basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID\n"
+            std::printf("basalt worker --listen IPv4:PORT --model PACK --resources JSON --host ID [--fixed-homes]\n"
                         "basalt worker-check --connect IPv4:PORT --model PACK --resources JSON --host ID [--load|--execute]\n"
                         "--load checks assigned resident weights and releases them on close; no inference readiness.\n");
-            std::printf("--execute also checks native expert rows at four window widths and all token positions.\n");
+            std::printf("--execute also checks native expert rows at four window widths and all token positions; the worker needs\n"
+                        "--fixed-homes: every expert stays in the memory it was loaded to. Without it, RAM experts that generation\n"
+                        "uses often trade places with card experts it does not.\n");
             return 0;
         }
         if(arg=="--load" && check && !load) { load=true; continue; }
         if(arg=="--execute" && check && !compute) {compute=true;continue;}
+        if(arg=="--fixed-homes" && !check && !fixed_homes) {fixed_homes=true;continue;}
         if ((arg!="--model" && arg!="--resources" && arg!="--host" && arg!=(check?"--connect":"--listen")) ||
             args.count(arg) || i+1==argc) return fail("invalid, duplicate or incomplete worker option");
         args[arg]=argv[++i];
@@ -163,7 +167,7 @@ int worker_subcommand(int argc,char** argv,bool check) {
             platform::TcpListener listener;
             if (!listener.open(endpoint,err)) return fail(err);
             std::printf("{\"event\":\"listening\",\"port\":%u,\"host\":%u,\"runtime_ready\":false}\n",(unsigned)listener.port(),host);
-            ResidentWeights weights(args["--model"],*adapter,catalog,resources,placement,identity,file.file_bytes());
+            ResidentWeights weights(args["--model"],*adapter,catalog,resources,placement,identity,file.file_bytes(),!fixed_homes);
             WorkerTelemetry metrics(host);
             if (!listener.accept(stream,deadline,err) || !core::serve_expert_control(stream,identity,err,&weights,&weights,[&]{return metrics.sample();})) return fail(err);
             std::printf("{\"event\":\"closed\",\"runtime_ready\":false}\n");

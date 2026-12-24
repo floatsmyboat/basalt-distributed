@@ -1,5 +1,6 @@
 #include "basalt/core/native_expert_worker.hpp"
 #include "basalt/core/expert_store.hpp"
+#include "basalt/core/expert_swaps.hpp"
 #include "basalt/core/expert_prefill_worker.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/log.hpp"
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 
 namespace basalt::core {
 namespace {
@@ -30,9 +32,20 @@ constexpr int kStagedExperts = 8;
 struct CardGroup {
     core::ExpertResidentBlob blob;
     std::vector<size_t> routes;
+    bool arriving=false;   ///< a RAM expert about to make its home on this card
 };
 struct Gpu {
     int device=0; cudaStream_t stream=nullptr;
+    /// Experts arriving from RAM: each trades homes on `trades`, behind the requests, while its slot holds the weights.
+    struct Arrival {
+        uint8_t* weights=nullptr;
+        cudaEvent_t done=nullptr;
+        int64_t layer=-1;   ///< the layer whose trade may still run
+    };
+    std::array<Arrival,2> arrivals;
+    size_t arrival=0;
+    cudaStream_t trades=nullptr;
+    cudaEvent_t computed=nullptr;
     std::vector<void*> memory;
     float *x=nullptr,*out=nullptr,*host=nullptr;
     void *act=nullptr,*scratch=nullptr;
@@ -42,13 +55,17 @@ struct Gpu {
     ~Gpu() {
         if(cudaSetDevice(device)!=cudaSuccess) return;
         if(stream) cudaStreamSynchronize(stream);
+        if(trades) cudaStreamSynchronize(trades);
         for(auto* p:memory) cudaFree(p);
         if(host) cudaFreeHost(host);
+        for(auto& slot:arrivals) if(slot.done) cudaEventDestroy(slot.done);
+        if(computed) cudaEventDestroy(computed);
+        if(trades) cudaStreamDestroy(trades);
         if(stream) cudaStreamDestroy(stream);
     }
     void* alloc(size_t bytes) {void* p=nullptr; cu(cudaMalloc(&p,bytes));memory.push_back(p);return p;}
     void init(int width,size_t act_bytes,size_t scratch_bytes,size_t max_rows) {
-        memory.reserve(6);
+        memory.reserve(6+arrivals.size());
         cu(cudaSetDevice(device)); (void)core::device_info(device);
         cu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         x=(float*)alloc((size_t)width*kExpertComputeTokens*sizeof(float));
@@ -61,7 +78,42 @@ struct Gpu {
     /// reserve that holds them.
     const uint8_t* stage(const core::ExpertResidentBlob& blob,int at,size_t stride) {
         if(!staged) staged=(uint8_t*)alloc(stride*kStagedExperts);
-        auto* to=staged+(size_t)at*stride;
+        return copy_in(blob,staged+(size_t)at*stride);
+    }
+    /// Copies a RAM expert into the next arrival slot, made on first use as the staging slots are, once the slot's last trade
+    /// has read it.
+    const uint8_t* arrive(const core::ExpertResidentBlob& blob,size_t stride) {
+        if(!trades) {
+            cu(cudaStreamCreateWithFlags(&trades,cudaStreamNonBlocking));
+            cu(cudaEventCreateWithFlags(&computed,cudaEventDisableTiming));
+        }
+        auto& slot=arrivals[arrival=(arrival+1)%arrivals.size()];
+        if(!slot.weights) {
+            slot.weights=(uint8_t*)alloc(stride);
+            cu(cudaEventCreateWithFlags(&slot.done,cudaEventDisableTiming));
+        }
+        settle(slot);
+        return copy_in(blob,slot.weights);
+    }
+    /// The last arrival takes the home of `out`, whose weights go to RAM, once this card's launches have read both.
+    bool trade(ExpertStore& store,core::ExpertKey in,core::ExpertKey out,std::string& err) {
+        auto& slot=arrivals[arrival];
+        cu(cudaEventRecord(computed,stream));
+        cu(cudaStreamWaitEvent(trades,computed,0));
+        if(!store.exchange(in,out,slot.weights,trades,err)) return false;
+        cu(cudaEventRecord(slot.done,trades));
+        slot.layer=in.layer;
+        return true;
+    }
+    /// Waits for the trades of `layer`.
+    void settle(uint32_t layer) {for(auto& slot:arrivals) if(slot.layer==(int64_t)layer) settle(slot);}
+private:
+    static void settle(Arrival& slot) {
+        if(slot.layer<0) return;
+        cu(cudaEventSynchronize(slot.done));
+        slot.layer=-1;
+    }
+    const uint8_t* copy_in(const core::ExpertResidentBlob& blob,uint8_t* to) {
         if(blob.split) cu(cudaMemcpyAsync(to,blob.data,blob.split,cudaMemcpyHostToDevice,stream));
         cu(cudaMemcpyAsync(to+blob.split,blob.data+blob.split,blob.bytes-blob.split,cudaMemcpyHostToDevice,stream));
         return to;
@@ -75,7 +127,9 @@ size_t row_capacity(size_t rows) {
 }
 class Worker final:public core::ExpertWorkerExecutor {
 public:
-    Worker(NativeWorkerSpec spec, const ExpertStore& store): spec_(std::move(spec)), store_(store) {}
+    Worker(NativeWorkerSpec spec, ExpertStore& store, bool swap_homes): spec_(std::move(spec)), store_(store) {
+        if (swap_homes) swaps_.emplace(spec_.layers.size(), (size_t)spec_.experts);
+    }
     ~Worker() override {
         for (size_t i=0;i<waits_.size();++i) {
             const auto& times=waits_[i];
@@ -84,6 +138,8 @@ public:
                 i ? "batched" : "single", (unsigned long long)times.batches, (unsigned long long)times.cpu_submit_us,
                 (unsigned long long)times.cpu_finish_us, (unsigned long long)times.gpu_sync_us);
         }
+        if (trades_) basalt::log::info("basalt worker", "experts that traded homes: %llu, waited for %llu us",
+                                       (unsigned long long)trades_, (unsigned long long)settle_us_);
     }
     void init() {
         if (spec_.width <= 0 || spec_.width > 16384 || spec_.hidden <= 0 || spec_.picks <= 0 ||
@@ -125,6 +181,11 @@ public:
             err = "expert worker: weights or geometry unavailable";
             return false;
         }
+        try {
+            const auto started=Clock::now();
+            for(auto& [d,gpu]:gpus_) gpu->settle(r.layer);
+            settle_us_+=us(started);
+        } catch(const std::exception& e) {err=std::string("expert worker: ")+e.what();return false;}
         if (!r.weights.empty()) {
             if (!spec_.gpu_prefill) {err="expert worker: this model does not support GPU prefill";return false;}
             return prefill_.execute(store_, layouts_[r.layer], r, cancel, out, err);
@@ -140,6 +201,10 @@ public:
             blobs.emplace(row.expert,blob);result.rows.push_back(row.row);
         }
         if(cancel.load()) {err="expert worker: cancelled";return false;}
+        std::optional<ExpertSwap> swap;
+        if(swaps_) swap=swaps_->next(r.layer,r.tokens,r.routes,[&](uint32_t expert) {return store_.expert({core::ExpertSet::Main,r.layer,expert});});
+        const int swap_card=swap ? store_.expert({core::ExpertSet::Main,r.layer,swap->out}).gpu : -1;
+        bool arrived=false;
         bool cpu_running=false;
         std::map<int,std::vector<size_t>> mapping;
         std::map<int,std::vector<CardGroup>> groups;
@@ -169,7 +234,7 @@ public:
                 quant.resize((size_t)r.tokens*fmt.act_bytes);
                 for(uint32_t t=0;t<r.tokens;++t) kernels::cpu::native_quant_act(fmt,r.activations.data()+(size_t)t*r.width,quant.data()+(size_t)t*fmt.act_bytes);
             }
-            const auto on_card=card_routes(r,blobs);
+            const auto on_card=card_routes(r,blobs,swap);
             std::map<int,int> copies;
             for(const auto& [d,gpu]:gpus_) copies[d]=0;
             for(const auto& [expert,blob]:blobs) {
@@ -183,6 +248,9 @@ public:
                 }
                 if(group.routes.empty()) continue;
                 if(blob.gpu>=0) {groups[blob.gpu].push_back(std::move(group));continue;}
+                if(swap && expert==swap->in) {
+                    group.arriving=true;++copies[swap_card];groups[swap_card].push_back(std::move(group));continue;
+                }
                 const auto card=std::min_element(copies.begin(),copies.end(),[](const auto& a,const auto& b) {return a.second<b.second;});
                 ++card->second;groups[card->first].push_back(std::move(group));
             }
@@ -201,9 +269,11 @@ public:
                 for(size_t next=0;next<work.size();) {
                     auto& m=launches.emplace_back();int entries=0;
                     for(int staged=0;next<work.size();++next) {
-                        const auto& [blob,routes]=work[next];
+                        const auto& [blob,routes,arriving]=work[next];
                         const uint8_t* weights=blob.data;
-                        if(blob.gpu<0) {
+                        if(arriving) {
+                            weights=gpu.arrive(blob,staged_stride_);arrived=true;
+                        } else if(blob.gpu<0) {
                             if(staged==kStagedExperts) break;
                             weights=gpu.stage(blob,staged++,staged_stride_);
                         }
@@ -219,6 +289,12 @@ public:
                 }
                 cu(cudaGetLastError());
                 cu(cudaMemcpyAsync(gpu.host,gpu.out,rows.size()*r.width*4,cudaMemcpyDeviceToHost,gpu.stream));
+            }
+            if(arrived) {
+                cu(cudaSetDevice(swap_card));
+                if(!gpus_.at(swap_card)->trade(store_,{core::ExpertSet::Main,r.layer,swap->in},{core::ExpertSet::Main,r.layer,swap->out},err))
+                    throw std::runtime_error(err);
+                ++trades_;
             }
             result.submit_us=us(submit);const auto waiting=Clock::now();drain();result.drain_us=us(waiting);
             if(cancel.load()) {err="expert worker: cancelled";return false;}
@@ -243,20 +319,24 @@ private:
         for(size_t l=0;l<cpu_share_.size();++l) for(int n=0;n<=spec_.picks;++n)
             cpu_share_[l][(size_t)n]=(uint8_t)(link>0 ? prefill::cpu_take(rates,(double)spec_.layers[l].bytes,n,std::vector<int>((size_t)n,1)) : n);
     }
-    /// Which routes the cards compute: those to their own experts, and of each token's routes to RAM experts the ones
-    /// `cpu_share_` leaves them. A token's split reads its own routes alone, so its rows never depend on the request's others.
-    std::vector<uint8_t> card_routes(const core::ExpertComputeRequest& r,const std::map<uint32_t,core::ExpertResidentBlob>& blobs) const {
+    /// Which routes the cards compute: those to their own experts and to one arriving, and of each token's routes to RAM
+    /// experts as many as `cpu_share_` leaves them. Between the same homes a token's split reads its own routes alone.
+    std::vector<uint8_t> card_routes(const core::ExpertComputeRequest& r,const std::map<uint32_t,core::ExpertResidentBlob>& blobs,
+                                     const std::optional<ExpertSwap>& swap) const {
         std::vector<uint8_t> on_card(r.routes.size());
         std::array<int,kExpertComputeTokens> ram{};
         for(const auto& route:r.routes) ram[route.row/r.picks]+=blobs.at(route.expert).gpu<0;
         for(uint32_t t=0;t<r.tokens;++t) ram[t]-=cpu_share_[r.layer][(size_t)ram[t]];
-        for(size_t i=0;i<r.routes.size();++i) on_card[i]=blobs.at(r.routes[i].expert).gpu>=0 || ram[r.routes[i].row/r.picks]-->0;
+        for(size_t i=0;i<r.routes.size();++i) if(swap && r.routes[i].expert==swap->in) {on_card[i]=1;--ram[r.routes[i].row/r.picks];}
+        for(size_t i=0;i<r.routes.size();++i) if(!on_card[i]) on_card[i]=blobs.at(r.routes[i].expert).gpu>=0 || ram[r.routes[i].row/r.picks]-->0;
         return on_card;
     }
     ExpertPrefillWorker prefill_;
     std::array<WaitTotals,2> waits_{};
     NativeWorkerSpec spec_;
-    const ExpertStore& store_;
+    ExpertStore& store_;
+    std::optional<ExpertSwaps> swaps_;
+    uint64_t trades_=0,settle_us_=0;
     std::vector<kernels::cpu::NativeFmt> formats_;
     std::vector<kernels::NativeExpertLayout> layouts_;
     std::unique_ptr<kernels::cpu::ExpertPool> pool_;
@@ -267,9 +347,9 @@ private:
 };
 }
 std::unique_ptr<ExpertWorkerExecutor> make_native_expert_worker(NativeWorkerSpec spec,
-                                                               const ExpertStore& store, std::string& err) {
+                                                               ExpertStore& store, bool swap_homes, std::string& err) {
     try {
-        auto worker = std::make_unique<Worker>(std::move(spec), store);
+        auto worker = std::make_unique<Worker>(std::move(spec), store, swap_homes);
         worker->init();
         return worker;
     } catch (const std::exception& e) {

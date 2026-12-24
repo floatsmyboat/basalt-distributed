@@ -45,9 +45,9 @@ public:
         return {};
     }
     std::unique_ptr<core::ExpertWorkerExecutor> expert_executor(const std::string& path,
-                                                               const core::ExpertStore& store,
+                                                               core::ExpertStore& store, bool swap_homes,
                                                                std::string& err) const override {
-        return make_expert_worker(path, store, err);
+        return make_expert_worker(path, store, swap_homes, err);
     }
 
     // the routing order of the experts, and the drafter's ranking of each stage's experts (one for every pack)
