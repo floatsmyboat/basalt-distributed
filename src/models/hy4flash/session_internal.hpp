@@ -382,11 +382,8 @@ private:
     // A short chunk's experts the CPU computes: their jobs, (token, slot) pairs in row order, and the thread that runs them.
     static constexpr int kCpuRows = 8;          // a RAM expert with this few rows in a short chunk may go to the CPU
     static constexpr int kCpuMaxRows = 1024;    // the most rows the CPU takes of a layer
-    // The split's prices (prefill::cpu_take): the CPU's expert-weight read rate per pool worker, and the share of its link's
-    // rate at which the main card stages and runs RAM experts.
-    static constexpr double kCpuWorkerBytesPerMs = 2.67e6, kCpuMsPerRow = 0.006, kCardLinkShare = 0.85;
     double link_bytes_ = -1;   // the main card's link (NVML), read once
-    prefill::CpuBusRates cpu_rates();
+    prefill::CpuBusRates cpu_rates();   // the split's prices
     struct CpuShare {
         std::vector<kernels::cpu::ExpertJobMulti> jobs;
         std::vector<int32_t> pair, act_tokens;

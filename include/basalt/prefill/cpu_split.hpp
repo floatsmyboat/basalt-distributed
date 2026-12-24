@@ -15,6 +15,15 @@ struct CpuBusRates {
     double card_bytes_per_ms = 0;   ///< the main card's staging of experts from RAM and their products
 };
 
+/// The prices with `workers` CPU threads and cards behind links of `link_bytes` per second. Several cards read the same
+/// RAM beside the CPU, so together they are priced as one link. A card's price is missing when its link is unknown (0).
+inline CpuBusRates cpu_bus_rates(int workers, double link_bytes) {
+    constexpr double kWorkerBytesPerMs = 2.67e6;   // one thread's reads of expert weights
+    constexpr double kMsPerRow = 0.006;
+    constexpr double kLinkShare = 0.85;            // of the link's rate, what staging and running RAM experts reaches
+    return {kWorkerBytesPerMs * workers, kMsPerRow, link_bytes / 1000.0 * kLinkShare};
+}
+
 /// Of `n` RAM experts of `blob` bytes each, how many the CPU takes: it takes candidates in the order of `cand_rows` (their
 /// rows, the fewest first), as many as make the longer of its time and the card's time for the rest the shortest. 0 when a
 /// rate is missing.

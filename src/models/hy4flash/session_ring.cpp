@@ -358,11 +358,7 @@ void Session::ring_ahead(int l, int R) {
 
 prefill::CpuBusRates Session::cpu_rates() {
     if (link_bytes_ < 0) link_bytes_ = core::device_rates(m_.device()).link_bytes;
-    prefill::CpuBusRates r;
-    r.cpu_bytes_per_ms = kCpuWorkerBytesPerMs * tier_->pool()->workers();
-    r.cpu_ms_per_row = kCpuMsPerRow;
-    r.card_bytes_per_ms = link_bytes_ / 1000.0 * kCardLinkShare;
-    return r;
+    return prefill::cpu_bus_rates(tier_->pool()->workers(), link_bytes_);
 }
 
 // Takes out of `used` the RAM experts of tier layer tl the CPU computes, fewest rows first, while the bus would still carry as many
