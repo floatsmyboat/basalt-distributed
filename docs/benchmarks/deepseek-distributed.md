@@ -2,11 +2,11 @@
 
 The cluster used two Linux hosts connected by dedicated 25 GbE. Each host had two RTX 5060 Ti 16 GB GPUs set to 180 W per card. Host A had 64 GiB of installed RAM and host B had 96 GiB. The coordinator ran on host A. The model copies were on node-local NVMe except in the NAS test and the archived 128K run.
 
-The tables report observed runs on these machines. The [current results](#current-results) use a DeepSeek 1214 pack with UD-IQ2_XXS routed weights. The [earlier results](#earlier-results-deepseek-1017) use smaller UD-IQ1_M packs and older builds, so the two sets are not a like-for-like comparison. The data file records the per-run timings, engine fingerprints, prompts or token-ID hashes, and expert pool budgets. [Benchmark data](deepseek-distributed.json)
+The tables report observed runs on these machines. The [current results](#current-results) use two DeepSeek 1214 packs: a community pack with UD-IQ2_XXS routed weights and the [published UD-IQ1_M pack](#the-published-ud-iq1_m-pack), which is smaller. The [earlier results](#earlier-results-deepseek-1017) use UD-IQ1_M packs and older builds. Compare results on the same pack only. The data file records the per-run timings, engine fingerprints, prompts or token-ID hashes, and expert pool budgets. [Benchmark data](deepseek-distributed.json)
 
 ## Current results
 
-Revision `bd1c98fb5`, mean of two runs, no drafting and no prompt reuse, 32,768 context slots:
+UD-IQ2_XXS pack, revision `bd1c98fb5`, mean of two runs, no drafting and no prompt reuse, 32,768 context slots:
 
 | Test | Result |
 | --- | ---: |
@@ -29,9 +29,25 @@ The same revision behind the HTTP API, with vision on and 262,152 context slots,
 | Follow-up to that prompt | 84,352 of 84,369 tokens reused, 0.5 s end to end |
 | Two fresh images at once | Both correct, 122 tokens each at 16.6 and 20.8 tok/s |
 
+### The published UD-IQ1_M pack
+
+The same chats, prompt and settings on the published 1214 pack, mean of two runs each, run in the order newest, oldest, oldest, newest:
+
+| Test | `c179bd848`, starting point | `bd1c98fb5` | Change |
+| --- | ---: | ---: | ---: |
+| One chat, code | 17.7 tok/s | 26.3 tok/s | +49% |
+| One chat, prose | 16.7 tok/s | 25.6 tok/s | +54% |
+| One chat, health question | 14.7 tok/s | 27.3 tok/s | +85% |
+| Two chats at once, code and prose, each | 11.0 tok/s | 20.0 tok/s | +81% |
+| 16,384-token prompt | 312.0 tok/s | 551.4 tok/s | +77% |
+| Time to first token of that prompt | 52.6 s | 29.8 s | -43% |
+| Decode after 16,384 input tokens | 15.8 tok/s | 22.1 tok/s | +40% |
+
+No run reported a worker failure, and each build repeated its own output exactly. The starting point's two prompt runs were 4% apart, at 305.5 and 318.5 tok/s; the newest build's were within 0.1%.
+
 ### What each change added
 
-Every session alternated builds on the same pack, prompts and expert placement. Compare rows within a session only.
+Every session alternated builds on the UD-IQ2_XXS pack with the same prompts and expert placement. Compare rows within a session only.
 
 | Prompt session, 16,384 tokens | Prefill | Time to first token | Fixed 64-token decode |
 | --- | ---: | ---: | ---: |

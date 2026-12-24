@@ -1344,5 +1344,178 @@
         }
       }
     }
+  },
+  "1214_ud_iq1_m_builds": {
+    "pack": {
+      "routed_weights": "UD-IQ1_M",
+      "bytes": 259957052610,
+      "published_sha256": "2417c22e6485749cff27a308d6816ef6a02f1ca95412877e2110f5709846b4c3",
+      "revision": "2370588d40897ed5d0c189e4bfad05edb5fddba0"
+    },
+    "configuration": "as 1214_iq2_xxs: the same flags, resources, chat prompts and 16,384-token prompt",
+    "sessions": [
+      [
+        {
+          "revision": "bd1c98fb5",
+          "one_chat_tok_s": {
+            "code": 26.39,
+            "prose": 25.54,
+            "health": 27.38
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 19.28,
+              "prose": 19.97
+            },
+            {
+              "code": 19.94,
+              "prose": 20.63
+            }
+          ],
+          "prefill_16k_tok_s": 551.17,
+          "first_token_16k_s": 29.78,
+          "decode_64_after_16k_tok_s": 22.41,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 421,
+              "host_b": 461
+            },
+            "prose": {
+              "host_a": 437,
+              "host_b": 465
+            },
+            "health": {
+              "host_a": 371,
+              "host_b": 422
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.09,
+            "health": 0.07
+          }
+        },
+        {
+          "revision": "c179bd848",
+          "one_chat_tok_s": {
+            "code": 17.65,
+            "prose": 16.66,
+            "health": 14.8
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 10.77,
+              "prose": 11.25
+            },
+            {
+              "code": 10.79,
+              "prose": 11.28
+            }
+          ],
+          "prefill_16k_tok_s": 305.48,
+          "first_token_16k_s": 53.7,
+          "decode_64_after_16k_tok_s": 15.78,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 749,
+              "host_b": 894
+            },
+            "prose": {
+              "host_a": 831,
+              "host_b": 920
+            },
+            "health": {
+              "host_a": 875,
+              "host_b": 1177
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.31,
+            "prose": 0.38,
+            "health": 0.49
+          }
+        },
+        {
+          "revision": "c179bd848",
+          "one_chat_tok_s": {
+            "code": 17.74,
+            "prose": 16.68,
+            "health": 14.68
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 10.77,
+              "prose": 11.24
+            },
+            {
+              "code": 10.82,
+              "prose": 11.29
+            }
+          ],
+          "prefill_16k_tok_s": 318.46,
+          "first_token_16k_s": 51.52,
+          "decode_64_after_16k_tok_s": 15.82,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 744,
+              "host_b": 890
+            },
+            "prose": {
+              "host_a": 824,
+              "host_b": 923
+            },
+            "health": {
+              "host_a": 888,
+              "host_b": 1184
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.31,
+            "prose": 0.38,
+            "health": 0.49
+          }
+        },
+        {
+          "revision": "bd1c98fb5",
+          "one_chat_tok_s": {
+            "code": 26.18,
+            "prose": 25.66,
+            "health": 27.22
+          },
+          "two_chats_tok_s_each": [
+            {
+              "code": 19.42,
+              "prose": 20.12
+            },
+            {
+              "code": 19.94,
+              "prose": 20.62
+            }
+          ],
+          "prefill_16k_tok_s": 551.71,
+          "first_token_16k_s": 29.76,
+          "decode_64_after_16k_tok_s": 21.81,
+          "worker_round_trip_us_per_layer": {
+            "code": {
+              "host_a": 428,
+              "host_b": 464
+            },
+            "prose": {
+              "host_a": 440,
+              "host_b": 459
+            },
+            "health": {
+              "host_a": 374,
+              "host_b": 426
+            }
+          },
+          "expert_rows_on_cpu": {
+            "code": 0.07,
+            "prose": 0.09,
+            "health": 0.07
+          }
+        }
+      ]
+    ]
   }
 }
