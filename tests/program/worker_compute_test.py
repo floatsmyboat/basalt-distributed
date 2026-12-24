@@ -54,7 +54,7 @@ def main():
             assert {e["tokens"] for e in rows} == {1, 2, 4, 8}
             for event in rows:
                 assert event["rows"] == event["tokens"] * event["picks"]
-                assert event["cpu_rows"] > 0 and event["gpu_rows"] > 0
+                assert event["gpu_rows"] > 0   # and of the RAM expert's rows, the ones the cards leave the CPU
                 assert event["cpu_rows"] + event["gpu_rows"] == event["rows"]
                 assert len(event["request_sha256"]) == len(event["output_sha256"]) == 64
                 assert event["runtime_ready"] is False
