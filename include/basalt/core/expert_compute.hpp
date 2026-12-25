@@ -8,7 +8,7 @@ namespace basalt::core {
 inline constexpr uint32_t kExpertComputeTokens = 16;
 inline constexpr uint32_t kExpertComputePicks = 16;
 inline constexpr uint32_t kExpertComputeRows = kExpertComputeTokens * kExpertComputePicks;
-inline constexpr uint32_t kExpertPrefillTokens = 1024;
+inline constexpr uint32_t kExpertPrefillTokens = 4096; ///< The widest prompt block a worker takes; a model may send less.
 inline constexpr uint32_t kExpertPrefillPicks = 8;
 /// MMQ q8_1 wire shape: 128 activation codes and 16 scale/sum bytes, with the input padded to 512 values.
 inline constexpr uint64_t expert_prefill_q8_bytes(uint32_t width, uint32_t tokens) {
@@ -45,6 +45,8 @@ std::vector<uint8_t> encode_expert_compute(const ExpertComputeRequest&,const std
 /// The decoders reuse the storage of `out` and leave it empty on failure.
 bool decode_expert_compute(const std::vector<uint8_t>&,ExpertComputeRequest&,std::string& err,bool prefill=false,bool q8=false);
 std::vector<uint8_t> encode_expert_result(const ExpertComputeResult&);
+/// Into `out`, whose storage is reused: a wide block's result is tens of MiB, past what the heap keeps between two.
+void encode_expert_result(const ExpertComputeResult&,std::vector<uint8_t>& out);
 bool decode_expert_result(const std::vector<uint8_t>&,ExpertComputeResult&,std::string& err,bool prefill=false);
 
 class ExpertWorkerExecutor {

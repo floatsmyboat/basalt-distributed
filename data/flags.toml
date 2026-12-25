@@ -411,7 +411,7 @@ diag-logits.doc = {binary = "CLI", text = "Write each decoded row's logits (f32)
 diag-main-card-bits.flag = {models = ["qwen4exp"]}
 diag-main-card-bits.doc = {binary = "CLI, serve", text = "Flash-Next: the other cards' stages run the main card's cuBLAS algorithms and plan by its SM count, so a peer's prompt stages and a split are bitwise against the main card (and `--diag-gpu-same`). A normal run lets each card use its own, which costs nothing and keeps the BF16 KLD level; the flag costs a little prefill speed."}
 diag-rows.flag = {value = "N", type = "int", default = 0, models = ["deepseek41", "hy4flash", "ernie55"]}
-diag-rows.doc = {binary = "CLI", text = "Hy4-flash and ERNIE-5.5-Flash read prompts in windows of N rows. DeepSeek expert clusters accept 8, 16 or 1024. Use 1024 for batched GPU prefill and cluster vision."}
+diag-rows.doc = {binary = "CLI", text = "Hy4-flash and ERNIE-5.5-Flash read prompts in windows of N rows. DeepSeek expert clusters accept 8, 16, 1024, 2048 or 4096. Use 1024 or more for batched GPU prefill and cluster vision."}
 diag-serial-prompt.doc = {binary = "CLI", text = "Run the prompt one token a step through the decode path."}
 diag-teacher.flag = {models = ["deepseek41", "hy4flash", "glm5next"]}
 diag-teacher.doc = {binary = "CLI", text = "DeepSeek with `--spec-oracle`: teacher-forces the file's tokens and counts differing picks."}

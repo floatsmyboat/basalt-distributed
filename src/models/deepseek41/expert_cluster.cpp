@@ -95,7 +95,7 @@ model::Result DsModel::connect_cluster() {
     core::ExpertCatalog catalog;
     if (!core::read_expert_cluster(tiers_.expert_cluster, config, err) || !cluster_expert_catalog(pack_, catalog, err))
         return {model::Status::Error, err};
-    if (cluster_wide_prefill_ && !open_prompt_host(err))
+    if (cluster_wide_prefill() && !open_prompt_host(err))
         return {model::Status::Error, err};
     auto cluster = core::open_expert_cluster(pack_.file, catalog, config, err);
     if (!cluster) return {model::Status::Error, err};
@@ -151,8 +151,8 @@ bool KernelOps::routed_experts_batch(int layer, int64_t pos, int tokens, const f
                                      std::string& err) {
     if (!m_.cluster_wide_prefill())
         return LayerOps::routed_experts_batch(layer, pos, tokens, x, ids, weights, picks, out, width, stream, err);
-    if (tokens < 1 || tokens > (int)core::kExpertPrefillTokens) {
-        err = "deepseek41: cluster prefill block exceeds the transport bound";
+    if (tokens < 1 || tokens > m_.cluster_block()) {
+        err = "deepseek41: cluster prefill block exceeds the size it was set up for";
         return false;
     }
 
@@ -164,8 +164,8 @@ bool KernelOps::routed_experts_batch(int layer, int64_t pos, int tokens, const f
     };
     if (!cluster_prefill_) {
         auto staging = std::make_unique<ClusterPrefill>();
-        if (!check(cudaMalloc(&staging->q8, basalt::prefill::mmq::q8_bytes(core::kExpertPrefillTokens, width))) ||
-            !check(cudaHostAlloc((void**)&staging->rows, (size_t)core::kExpertPrefillTokens * width * sizeof(float),
+        if (!check(cudaMalloc(&staging->q8, basalt::prefill::mmq::q8_bytes(m_.cluster_block(), width))) ||
+            !check(cudaHostAlloc((void**)&staging->rows, (size_t)m_.cluster_block() * width * sizeof(float),
                                  cudaHostAllocPortable)))
             return false;
         cluster_prefill_ = std::move(staging);

@@ -1,8 +1,6 @@
 // src/models/deepseek41/session_prompt.cpp - Session prompt prefill: chunks, images, embeddings, the prompt path open and close, and the feature taps.
 #include "models/deepseek41/session_internal.hpp"
 
-#include "basalt/core/expert_compute.hpp"
-
 namespace basalt::models::deepseek41 {
 
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
@@ -21,7 +19,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (m_.cluster_wide_prefill() && (prefill_ || r.n_tokens >= 128)) {
         std::string err;
         if (!ensure_positions(r.pos + r.n_tokens, err)) return positions_failed(err);
-        if (!prefill_) prefill_ = make_prefill(m_, *op_[0], stream_on(0), core::kExpertPrefillTokens, err);
+        if (!prefill_) prefill_ = make_prefill(m_, *op_[0], stream_on(0), m_.cluster_block(), err);
         if (!prefill_) return prompt_no_room(err);
         prefill_->progress = r.progress;
         prefill_->live = r.live;
@@ -236,7 +234,7 @@ void Session::images_done() {
 
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid) {
     if (m_.cluster_requested() && !m_.cluster_wide_prefill())
-        return {model::Status::Refused, "deepseek41: expert cluster image prefill requires --diag-rows 1024"};
+        return {model::Status::Refused, "deepseek41: expert cluster image prefill requires --diag-rows 1024 or more"};
     if (!prefillp::may_resume(pos, (int64_t) hist_.size(), whole_from_)) return {model::Status::Error, kSkippedRows};
     sync_rewind(pos);
     settle_tier();
@@ -248,7 +246,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (m_.cluster_wide_prefill()) {
         close_prompt_path(/*reset_prompt=*/false);
         if (!ensure_positions(pos + n_rows, err)) return positions_failed(err);
-        const int window = std::min(n_rows, (int)core::kExpertPrefillTokens);
+        const int window = std::min(n_rows, m_.cluster_block());
         prefill_ = make_prefill(m_, *op_[0], stream_on(0), window, err);
         if (!prefill_) return prompt_no_room(err);
     } else {

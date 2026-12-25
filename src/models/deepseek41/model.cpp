@@ -703,12 +703,13 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         return {model::Status::Refused,
                 "deepseek41: expert cluster speculation requires DSpark on the coordinator GPU and a window of at most six"};
     if (req.diag_rows && (req.expert_cluster.empty() ||
-        (req.diag_rows != 8 && req.diag_rows != 16 && req.diag_rows != 1024)))
-        return {model::Status::Refused, "deepseek41: --diag-rows expects 8, 16 or 1024 with expert workers"};
-    cluster_wide_prefill_ = req.diag_rows == 1024;
-    if (!req.expert_cluster.empty() && req.vision && !cluster_wide_prefill_)
-        return {model::Status::Refused, "deepseek41: expert cluster vision requires --diag-rows 1024"};
-    if (cluster_wide_prefill_ && req.spec >= 2)
+        (req.diag_rows != 8 && req.diag_rows != 16 && req.diag_rows != 1024 && req.diag_rows != 2048 && req.diag_rows != 4096)))
+        return {model::Status::Refused, "deepseek41: --diag-rows expects 8, 16, 1024, 2048 or 4096 with expert workers"};
+    static_assert(core::kExpertPrefillTokens >= 4096);
+    cluster_block_ = req.diag_rows >= 1024 ? req.diag_rows : 0;
+    if (!req.expert_cluster.empty() && req.vision && !cluster_wide_prefill())
+        return {model::Status::Refused, "deepseek41: expert cluster vision requires --diag-rows 1024 or more"};
+    if (cluster_wide_prefill() && req.spec >= 2)
         return {model::Status::Refused, "deepseek41: experimental wide cluster prefill requires speculation disabled"};
     prefill_window_ = req.diag_rows == 8 || req.diag_rows == 0 ? 8 : 16;
     if (!req.ple_io.empty() && req.ple_io != "direct" && req.ple_io != "ram")
@@ -817,8 +818,10 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     for (int c = 0; r.ok() && c < cards(); ++c) {
         uint64_t free_b = 0;
         if (!card_free(c, free_b)) break;
-        const uint64_t prompt_room = cluster_requested() ? sessions.front()->kv_floor_after(c) :
+        uint64_t prompt_room = cluster_requested() ? sessions.front()->kv_floor_after(c) :
             prefillp::chunk_bytes(prompt_dims(), prefillp::kGridChunk, prefillp::kGridChunk) + prefillp::kMargin;
+        if (cluster_block_ > 1024)   // what a wider block's workspaces take over the 1,024-token ones
+            prompt_room += prefillp::workspace_bytes(prompt_dims(), cluster_block_) - prefillp::workspace_bytes(prompt_dims(), 1024);
         const uint64_t keep = ((uint64_t) tiers_.vram_reserve_mib << 20) + prompt_room;
         kv_pool_[(size_t) c].pool.set_budget(free_b > keep ? free_b - keep : 0);
     }

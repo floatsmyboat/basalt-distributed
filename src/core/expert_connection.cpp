@@ -87,7 +87,7 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
     bool weights=false;
     auto next_sample=std::chrono::steady_clock::now();
     uint64_t last_sample=0;
-    ExpertComputeRequest compute;ExpertComputeResult result;   // their storage serves every block
+    ExpertComputeRequest compute;ExpertComputeResult result;Frame reply;   // their storage serves every block
     const Watch::Sample sample=[&](std::string& err) {
         const auto now=std::chrono::steady_clock::now();
         if(!telemetry || now<next_sample) return true;
@@ -146,7 +146,8 @@ bool serve_expert_control(platform::TcpStream& stream,const ExpertWorkerIdentity
                 reject(stream,request,Error::Execution,err);
                 err=detail.empty()?"worker control: execution failed":detail;return false;
             }
-            Frame reply{{prefill ? Kind::Prefilled : Kind::Result,0,session,request.header.ticket},encode_expert_result(result)};
+            encode_expert_result(result,reply.payload);
+            reply.header={prefill ? Kind::Prefilled : Kind::Result,0,session,request.header.ticket};
             reply.header.bytes=(uint32_t)reply.payload.size();
             if(!send(stream,reply,deadline(),err)) return false;
         } else return reject(stream,request,Error::Message,err);

@@ -144,7 +144,8 @@ int main() {
     prompt.q8.resize((size_t)expert_prefill_q8_bytes(prompt.width, prompt.tokens), 0x08);
     prompt.activations.clear();
     const auto packed = encode_expert_compute(prompt);
-    check(prompt.q8.size() == 5898240 && packed.size() < request.size(), "bounded packed matrix size");
+    check(expert_prefill_q8_bytes(prompt.width, 1024) == 5898240 && prompt.q8.size() == 4 * 5898240 &&
+          packed.size() < request.size(), "bounded packed matrix size");
     check(decode_expert_compute(packed, decoded, err, true, true) &&
           decoded.weights == prompt.weights && decoded.q8 == prompt.q8 && decoded.activations.empty(),
           "packed prefill request round trip");
@@ -153,5 +154,26 @@ int main() {
     check(!decode_expert_compute(packed, decoded, err, false, true), "decode rejects packed activations");
     prompt.q8.pop_back();
     check(!validate_expert_compute(prompt, err), "incorrect packed size is invalid");
+    for (const uint32_t tokens : {1024u, 2048u, kExpertPrefillTokens, kExpertPrefillTokens + 1}) {
+        ExpertComputeRequest block;
+        block.layer = 20;
+        block.width = 5120;
+        block.tokens = tokens;
+        block.picks = kExpertPrefillPicks;
+        block.q8.resize((size_t)expert_prefill_q8_bytes(block.width, tokens), 0x08);
+        for (uint32_t row = 0; row < tokens * block.picks; ++row) block.routes.push_back({row % 384, row});
+        block.weights.resize(block.routes.size(), 0.5f);
+        const bool fits = tokens <= kExpertPrefillTokens;
+        const auto bytes = encode_expert_compute(block);
+        header.kind = wire::Kind::PrefillQ8;
+        header.bytes = (uint32_t)bytes.size();
+        check(validate_expert_compute(block, err) == fits && decode_expert_compute(bytes, decoded, err, true, true) == fits,
+              "every pick of a block up to the transport bound, and none past it");
+        check(!fits || (decoded.routes.size() == block.routes.size() && decoded.q8 == block.q8 &&
+                        wire::encode_header(header, frame, err)), "a full block keeps its routes and fits a frame");
+    }
+    std::vector<uint8_t> reused(encoded.size() + 9, 0xff);
+    encode_expert_result(result, reused);
+    check(reused == encode_expert_result(result), "a result encoded into used storage leaves nothing of the last one");
     std::printf("expert compute codec: %d failures\n",errors);return errors?1:0;
 }

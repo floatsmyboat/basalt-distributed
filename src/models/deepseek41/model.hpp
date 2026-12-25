@@ -85,7 +85,9 @@ public:
     const Pack& pack() const { return pack_; }
     const Geometry& geo() const { return pack_.geo; }
     int prefill_window() const { return prefill_window_; }
-    bool cluster_wide_prefill() const { return cluster_wide_prefill_; }
+    /// The tokens of a prompt block sent to expert workers (--diag-rows 1024, 2048 or 4096); 0: prompts read in windows.
+    int cluster_block() const { return cluster_block_; }
+    bool cluster_wide_prefill() const { return cluster_block_ > 0; }
     bool cluster_requested() const { return !tiers_.expert_cluster.empty(); }
     core::ExpertCluster* cluster() const { return cluster_.get(); }
     /// Device tensor `blk.<layer>.<suffix>` or a global name; null when absent.
@@ -195,7 +197,7 @@ private:
     std::map<std::string, DevTensor> dev_;
     std::string diag_dump_, path_;
     int prefill_window_ = 8;
-    bool cluster_wide_prefill_ = false;
+    int cluster_block_ = 0;
     int diag_tier_ram_ = -1, diag_tier_vram_ = -1;
     model::GpuCards gpus_;                    ///< the cards the load received
     int device_ = 0, cut_ = 0, second_ = -1;  ///< the split: card 1's first layer and its CUDA device (-1: no split)

@@ -135,12 +135,17 @@ bool decode_expert_compute(const std::vector<uint8_t>& b,ExpertComputeRequest& o
 }
 std::vector<uint8_t> encode_expert_result(const ExpertComputeResult& r) {
     std::vector<uint8_t> b;
+    encode_expert_result(r,b);
+    return b;
+}
+void encode_expert_result(const ExpertComputeResult& r,std::vector<uint8_t>& b) {
+    b.clear();
     b.reserve(48 + r.rows.size() * 4 + r.values.size() * sizeof(float));
     expert_wire::append_u32(b,r.width);expert_wire::append_u32(b,(uint32_t)r.rows.size());
     for(uint64_t v:{r.total_us,r.prepare_us,r.submit_us,r.drain_us}) expert_wire::append_u64(b,v);
     expert_wire::append_u32(b,r.cpu_rows);expert_wire::append_u32(b,r.gpu_rows);
     for(uint32_t row:r.rows) expert_wire::append_u32(b,row);
-    append_floats(b,r.values);return b;
+    append_floats(b,r.values);
 }
 namespace {
 bool read_expert_result(const std::vector<uint8_t>& b,ExpertComputeResult& r,std::string& err,bool prefill) {

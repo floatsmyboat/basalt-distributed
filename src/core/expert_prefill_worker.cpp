@@ -36,18 +36,14 @@ struct Group {
 
 struct Device {
     int index;
-    int32_t* token = nullptr;
-    int32_t* map = nullptr;
-    int32_t* ident = nullptr;
-    float* x = nullptr;
-    float* weight = nullptr;
-    float* gu = nullptr;
-    float* rows = nullptr;
-    float* sum = nullptr;
+    /// Memory that grows with the blocks sent: a card holds the rows of the experts it runs, not every row of a block.
+    struct Buffer {
+        void* data = nullptr;
+        size_t bytes = 0;
+    };
+    Buffer token, map, ident, x, weight, gu, rows, sum, q_token, q_input, q_hidden;
     float* host = nullptr;
-    void* q_token = nullptr;
-    void* q_input = nullptr;
-    void* q_hidden = nullptr;
+    size_t host_bytes = 0;
     cudaStream_t compute = nullptr, copy = nullptr;
     std::unique_ptr<mmq::Context> mmq_context;
     std::vector<void*> allocations;
@@ -71,6 +67,8 @@ struct Device {
             if (slot.blobs) cudaFree(slot.blobs);
         }
         for (void* p : allocations) cudaFree(p);
+        for (const Buffer* b : {&token, &map, &ident, &x, &weight, &gu, &rows, &sum, &q_token, &q_input, &q_hidden})
+            if (b->data) cudaFree(b->data);
         if (host) cudaFreeHost(host);
         if (compute) cudaStreamDestroy(compute);
         if (copy) cudaStreamDestroy(copy);
@@ -82,26 +80,33 @@ struct Device {
         allocations.push_back(memory);
         out = static_cast<T*>(memory);
     }
-    void init(int width, int hidden) {
+    /// `buffer` with room for `bytes`, a quarter more when it grows: the rows a card runs vary from layer to layer.
+    /// Both streams are idle here.
+    template<typename T>
+    T* room(Buffer& buffer, size_t bytes) {
+        if (buffer.bytes < bytes) {
+            if (buffer.data) check(cudaFree(buffer.data));
+            buffer = {};
+            for (const size_t size : {bytes + bytes / 4, bytes}) {
+                if (cudaMalloc(&buffer.data, size) == cudaSuccess) {
+                    buffer.bytes = size;
+                    break;
+                }
+                buffer.data = nullptr;
+            }
+            if (!buffer.data)
+                throw std::runtime_error("GPU " + std::to_string(index) + " has no room for " +
+                                         std::to_string((bytes + (1u << 20) - 1) >> 20) +
+                                         " MiB of prompt workspace; use a smaller prompt block");
+        }
+        return static_cast<T*>(buffer.data);
+    }
+    void init() {
         OnDevice here(index);
-        allocations.reserve(20);
-        const size_t count = kExpertPrefillTokens * kExpertPrefillPicks;
+        allocations.reserve(4);
         check(cudaStreamCreateWithFlags(&compute, cudaStreamNonBlocking));
         check(cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking));
         mmq_context = std::make_unique<mmq::Context>();
-        alloc(x, size_t(kExpertPrefillTokens) * width * sizeof(float));
-        check(cudaMallocHost((void**)&host, size_t(kExpertPrefillTokens) * width * sizeof(float)));
-        alloc(sum, size_t(kExpertPrefillTokens) * width * sizeof(float));
-        alloc(rows, count * width * sizeof(float));
-        alloc(gu, count * hidden * 2 * sizeof(float));
-        alloc(token, count * sizeof(int32_t));
-        alloc(map, count * sizeof(int32_t));
-        alloc(ident, count * sizeof(int32_t));
-        alloc(weight, count * sizeof(float));
-        alloc(q_token, mmq::q8_bytes(kExpertPrefillTokens, width));
-        alloc(q_input, mmq::q8_bytes(count, width));
-        alloc(q_hidden, mmq::q8_bytes(count, hidden));
-        mmq::iota(ident, count, compute);
         for (auto& slot : stages) {
             alloc(slot.matrix, 3 * mmq::kGatherGroupMax * sizeof(void*));
             alloc(slot.bounds, (kGroup + 1) * sizeof(int32_t));
@@ -147,6 +152,28 @@ struct Device {
             const int at = (int)(g % kGroup);
             bounds[(size_t)at + 1] = bounds[(size_t)at] + (int32_t)groups[g].routes.size();
         }
+        size_t group_rows = 0;   // the most rows of one group: its products' inputs and hidden rows
+        for (const auto& bounds : boundaries)
+            group_rows = std::max(group_rows, (size_t)*std::max_element(bounds.begin(), bounds.end()));
+        if (host_bytes < activation_bytes) {
+            if (host) check(cudaFreeHost(host));
+            host = nullptr;
+            host_bytes = 0;
+            check(cudaMallocHost((void**)&host, activation_bytes));
+            host_bytes = activation_bytes;
+        }
+        auto* d_token = room<int32_t>(token, token_rows.size() * sizeof(int32_t));
+        auto* d_map = room<int32_t>(map, pairs * sizeof(int32_t));
+        auto* d_weight = room<float>(weight, pairs * sizeof(float));
+        auto* d_rows = room<float>(rows, token_rows.size() * width * sizeof(float));
+        auto* d_sum = room<float>(sum, activation_bytes);
+        auto* d_gu = room<float>(gu, group_rows * hidden * 2 * sizeof(float));
+        auto* d_q_token = room<uint8_t>(q_token, mmq::q8_bytes(req.tokens, width));
+        auto* d_q_input = room<uint8_t>(q_input, mmq::q8_bytes((int64_t)group_rows, width));
+        auto* d_q_hidden = room<uint8_t>(q_hidden, mmq::q8_bytes((int64_t)group_rows, hidden));
+        auto* d_x = req.q8.empty() ? room<float>(x, activation_bytes) : nullptr;
+        const size_t numbered = ident.bytes;
+        auto* d_ident = room<int32_t>(ident, token_rows.size() * sizeof(int32_t));
         // Buffers above remain alive until both streams have drained, including on exception.
         struct Drain {
             Device& device;
@@ -155,18 +182,19 @@ struct Device {
                 cudaStreamSynchronize(device.compute);
             }
         } drain{*this};
+        if (ident.bytes != numbered) mmq::iota(d_ident, (int64_t)(ident.bytes / sizeof(int32_t)), compute);
 
         if (req.q8.empty()) {
-            check(cudaMemcpyAsync(x, req.activations.data(), activation_bytes, cudaMemcpyHostToDevice, compute));
-            mmq::quantize(x, nullptr, q_token, layout.gu_type, width, width, req.tokens, compute);
+            check(cudaMemcpyAsync(d_x, req.activations.data(), activation_bytes, cudaMemcpyHostToDevice, compute));
+            mmq::quantize(d_x, nullptr, d_q_token, layout.gu_type, width, width, req.tokens, compute);
         } else {
             if (req.q8.size() != mmq::q8_payload_bytes(req.tokens, width))
                 throw std::runtime_error("prefill q8 wire shape disagrees with MMQ");
-            check(cudaMemcpyAsync(q_token, req.q8.data(), req.q8.size(), cudaMemcpyHostToDevice, compute));
+            check(cudaMemcpyAsync(d_q_token, req.q8.data(), req.q8.size(), cudaMemcpyHostToDevice, compute));
         }
-        check(cudaMemcpyAsync(token, token_rows.data(), token_rows.size() * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
-        check(cudaMemcpyAsync(map, route_map.data(), pairs * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
-        check(cudaMemcpyAsync(weight, route_weights.data(), pairs * sizeof(float), cudaMemcpyHostToDevice, compute));
+        check(cudaMemcpyAsync(d_token, token_rows.data(), token_rows.size() * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
+        check(cudaMemcpyAsync(d_map, route_map.data(), pairs * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
+        check(cudaMemcpyAsync(d_weight, route_weights.data(), pairs * sizeof(float), cudaMemcpyHostToDevice, compute));
 
         size_t offset = 0;
         for (size_t i = 0; i < boundaries.size() && !cancel.load(); ++i) {
@@ -196,38 +224,38 @@ struct Device {
             check(cudaEventRecord(slot.copied, copy));
             check(cudaStreamWaitEvent(compute, slot.copied, 0));
             const int active = bounds[(size_t)count];
-            mmq::gather_q8(q_token, req.tokens, token + offset, q_input, active, width, compute);
+            mmq::gather_q8(d_q_token, req.tokens, d_token + offset, d_q_input, active, width, compute);
             mmq::Product product;
             product.type = layout.gu_type;
             product.w_rows = 2 * hidden;
             product.w_cols = width;
             product.n = count;
-            product.xq = q_input;
+            product.xq = d_q_input;
             product.bounds = slot.bounds;
-            product.ids = ident;
+            product.ids = d_ident;
             product.total_rows = active;
             product.max_rows = (int64_t)max_rows;
-            product.dst = gu;
+            product.dst = d_gu;
             product.ld_dst = product.w_rows;
             product.w_ptrs = slot.matrix;
             mmq_context->run(product, compute);
-            mmq::swiglu_clamped_quantize(gu, nullptr, q_hidden, layout.d_type, active, hidden, layout.swiglu_limit, compute);
+            mmq::swiglu_clamped_quantize(d_gu, nullptr, d_q_hidden, layout.d_type, active, hidden, layout.swiglu_limit, compute);
             product.type = layout.d_type;
             product.w_rows = width;
             product.w_cols = hidden;
             product.ld_dst = width;
-            product.xq = q_hidden;
-            product.ids = ident + offset;
-            product.dst = rows;
+            product.xq = d_q_hidden;
+            product.ids = d_ident + offset;
+            product.dst = d_rows;
             product.w_ptrs = slot.matrix + 2 * mmq::kGatherGroupMax;
             mmq_context->run(product, compute);
             check(cudaEventRecord(slot.done, compute));
             offset += (size_t)active;
         }
         if (cancel.load()) return;
-        expert_prefill_partial(rows, map, weight, req.tokens, req.picks, req.width, sum, compute);
+        expert_prefill_partial(d_rows, d_map, d_weight, req.tokens, req.picks, req.width, d_sum, compute);
         check(cudaGetLastError());
-        check(cudaMemcpyAsync(host, sum, activation_bytes, cudaMemcpyDeviceToHost, compute));
+        check(cudaMemcpyAsync(host, d_sum, activation_bytes, cudaMemcpyDeviceToHost, compute));
         check(cudaStreamSynchronize(compute));
     }
 };
@@ -249,8 +277,7 @@ bool ExpertPrefillWorker::execute(const ExpertStore& store, const kernels::Nativ
             for (const auto& pool : store.plan().pools)
                 if (pool.gpu >= 0) state->devices.emplace(pool.gpu, std::make_unique<Device>(pool.gpu));
             if (state->devices.empty()) throw std::runtime_error("no worker GPUs");
-            for (const auto& [id, device] : state->devices)
-                device->init((int)req.width, (int)layout.n_ff);
+            for (const auto& [id, device] : state->devices) device->init();
             state_ = std::move(state);
         }
         std::map<uint32_t, Group> by_expert;
