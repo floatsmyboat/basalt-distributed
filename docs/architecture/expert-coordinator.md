@@ -6,7 +6,7 @@ ordered FP32 weighted sum stay on the coordinator GPU. The coordinator opens no 
 holds no duplicate main expert weights. The normal serving loop and local startup remain shared.
 
 [Distributed DeepSeek](../models/deepseek41.md#distributed-serving) uses the same worker setup. Its
-prefill, image input and two-slot configuration are covered in the model guide.
+prefill, image input and slots are covered in the model guide.
 
 [Distributed HY4-Flash](../models/hy4-flash.md#distributed-serving) uses native workers for the routed
 latent experts and reads the Engram table on the coordinator.

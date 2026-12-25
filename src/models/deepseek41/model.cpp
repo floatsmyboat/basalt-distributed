@@ -691,10 +691,10 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     if (req.paths.empty()) return {model::Status::Error, "deepseek41: no model path"};
     if (!req.expert_cluster.empty() &&
         (req.gpus.cards.size() != 1 || req.gpus.mode != program::GpuMode::One ||
-         req.sessions < 1 || req.sessions > 2 || req.route.tail_skip || req.route.prior != 0 ||
+         req.sessions < 1 || req.sessions > 4 || req.route.tail_skip || req.route.prior != 0 ||
          req.ple_io == "ram"))
         return {model::Status::Refused,
-                "deepseek41: expert cluster requires one coordinator GPU, one or two sessions, complete routing and direct Engram reads"};
+                "deepseek41: expert cluster requires one coordinator GPU, one to four sessions, complete routing and direct Engram reads"};
     if (!req.expert_cluster.empty() && req.sessions > 1 && req.spec != 0)
         return {model::Status::Refused, "deepseek41: multiple expert cluster sessions require --spec 0"};
     if (!req.expert_cluster.empty() && req.spec >= 2 &&
