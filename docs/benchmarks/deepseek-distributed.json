@@ -1743,6 +1743,282 @@
       ]
     }
   },
+  "1214_iq2_xxs_prompt_blocks": {
+    "revision": "678aa793d",
+    "pack": "as 1214_iq2_xxs",
+    "builds": {
+      "before_parts": {
+        "binary_sha256": "b13e4f78b4afc3c4ff5def23a43e770e5b70a6495412f5cbd20f086bee08c0c5",
+        "differs": "without 'core: run a prompt block in parts on a worker card short of memory'"
+      },
+      "with_parts": {
+        "binary_sha256": "a5b98237aab810795b67d90a2a055a77b642b62f93b7f69354cf0c35e03af8f3"
+      }
+    },
+    "configuration": {
+      "server_flags": "--gpu 0 --spec 0 --ram-reserve-mib 12288 --prompt-cache 8 --reproducible --conversation-cache-mib 4096 --conversation-cache-slots 16 --vision dynamic --fit-max-tokens",
+      "worker_flags": "defaults",
+      "order": "1024, 2048, 4096, each on a fresh start; the 4096 and 2048 samples beside a chat and the third 2048 sample came in later starts"
+    },
+    "block_sizes": {
+      "build": "before_parts",
+      "context_slots": 262152,
+      "max_running": 4,
+      "runs": {
+        "1024": {
+          "alone": [
+            {
+              "prompt_tokens": 11047,
+              "prompt_tok_s": 575.7,
+              "correct_answer": true
+            },
+            {
+              "prompt_tokens": 11021,
+              "prompt_tok_s": 582.7,
+              "correct_answer": true
+            }
+          ],
+          "beside_a_chat": {
+            "prompt_tokens": 11078,
+            "prompt_tok_s": 445.4,
+            "correct_answer": true,
+            "wall_s": 25.18,
+            "chat_longest_pause_s": 7.84
+          },
+          "cancelled_and_sent_again": {
+            "prompt_tokens": 11016,
+            "cached": 9216,
+            "correct_answer": true
+          },
+          "chat_back_from_ram": {
+            "prompt_tokens": 5514,
+            "cached": 5505,
+            "wall_s": 0.3
+          },
+          "least_free_worker_gpu_mib": 1050
+        },
+        "2048": {
+          "alone": [
+            {
+              "prompt_tokens": 11028,
+              "prompt_tok_s": 652.4,
+              "correct_answer": true
+            },
+            {
+              "prompt_tokens": 11014,
+              "prompt_tok_s": 669.8,
+              "correct_answer": true
+            },
+            {
+              "prompt_tokens": 11015,
+              "prompt_tok_s": 667.7,
+              "correct_answer": true
+            }
+          ],
+          "beside_a_chat": {
+            "prompt_tokens": 11016,
+            "prompt_tok_s": 502.7,
+            "correct_answer": true,
+            "wall_s": 22.17,
+            "chat_longest_pause_s": 6.88
+          },
+          "cancelled_and_sent_again": {
+            "prompt_tokens": 11064,
+            "cached": 10240,
+            "correct_answer": true
+          },
+          "chat_back_from_ram": {
+            "prompt_tokens": 5561,
+            "cached": 5552,
+            "wall_s": 0.31
+          },
+          "repeated": {
+            "one_word": {
+              "prompt_tokens": 8208,
+              "prompt_tok_s": 676.8
+            },
+            "one_line": {
+              "prompt_tokens": 8414,
+              "prompt_tok_s": 649.6
+            },
+            "least_free_worker_gpu_mib": 731
+          },
+          "least_free_worker_gpu_mib": 858
+        },
+        "4096": {
+          "alone": [
+            {
+              "prompt_tokens": 11029,
+              "prompt_tok_s": 728.2,
+              "correct_answer": true
+            },
+            {
+              "prompt_tokens": 11038,
+              "prompt_tok_s": 730.9,
+              "correct_answer": true
+            }
+          ],
+          "void": {
+            "prompt_tok_s": [
+              545.1,
+              558.1
+            ],
+            "reason": "another request ran beside them"
+          },
+          "beside_a_chat": {
+            "prompt_tokens": 11030,
+            "prompt_tok_s": 553.6,
+            "correct_answer": true,
+            "wall_s": 20.16,
+            "chat_longest_pause_s": 6.24
+          },
+          "cancelled_and_sent_again": {
+            "prompt_tokens": 11033,
+            "cached": 11032,
+            "correct_answer": true
+          },
+          "chat_back_from_ram": {
+            "prompt_tokens": 5501,
+            "cached": 5492,
+            "wall_s": 0.29
+          },
+          "repeated": {
+            "one_word": {
+              "prompt_tokens": 8207,
+              "prompt_tok_s": 720.9
+            },
+            "one_line": {
+              "prompt_tokens": 8415,
+              "prompt_tok_s": 692.8
+            },
+            "least_free_worker_gpu_mib": 365
+          },
+          "least_free_worker_gpu_mib": 608
+        }
+      },
+      "images": {
+        "block_sizes": [
+          2048,
+          4096
+        ],
+        "one_request_two_images": "correct",
+        "four_requests_two_images_each": "all correct"
+      }
+    },
+    "long_prompts": {
+      "build": "before_parts",
+      "prompt_block": 4096,
+      "context_slots": 131080,
+      "max_running": 3,
+      "full_read": {
+        "prompt_tokens": 68589,
+        "prompt_tok_s": 852.4,
+        "correct_answer": true,
+        "wall_s": 81.55
+      },
+      "follow_up": {
+        "prompt_tokens": 68612,
+        "cached": 68599,
+        "wall_s": 0.85,
+        "correct_answer": true
+      },
+      "cancelled_at_40_s_and_sent_again": {
+        "prompt_tokens": 68646,
+        "cached": 36864,
+        "prompt_tok_s": 817.5,
+        "second_request_wall_s": 41.08,
+        "both_wall_s": 81.1,
+        "correct_answer": true
+      },
+      "least_free_worker_gpu_mib": 424
+    },
+    "short_of_memory": {
+      "build": "with_parts",
+      "prompt_block": 4096,
+      "context_slots": 131080,
+      "max_running": 3,
+      "free_mib_per_worker_gpu_before_the_first_prompt": [
+        498,
+        498,
+        499
+      ],
+      "most_parts": 64,
+      "prompt_tok_s": {
+        "text_12589": {
+          "short": 645.1,
+          "normal": [
+            703.8,
+            705.0
+          ]
+        },
+        "one_word_9016": {
+          "short": 567.0,
+          "normal": [
+            708.1,
+            708.1
+          ]
+        },
+        "one_line_8415": {
+          "short": 455.4,
+          "normal": [
+            685.3,
+            686.8
+          ]
+        }
+      },
+      "normal_starts_identical": true,
+      "first_token_logprob_difference": {
+        "text_12589": 0.0015,
+        "one_word_9016": 0.0127,
+        "one_line_8415": 0.0052
+      },
+      "same_text_as_normal": {
+        "text_12589": false,
+        "one_word_9016": true,
+        "one_line_8415": true
+      },
+      "alone_11000_tokens_normal_memory": [
+        {
+          "prompt_tokens": 11050,
+          "prompt_tok_s": 728.1,
+          "correct_answer": true
+        },
+        {
+          "prompt_tokens": 11034,
+          "prompt_tok_s": 720.4,
+          "correct_answer": true
+        }
+      ],
+      "parts_against_whole_block": {
+        "input": "random activations, 4,096 tokens, 6 picks, 28 experts of layers 12 and 30",
+        "values_that_differ": {
+          "2_to_16_parts": 0.005,
+          "64_parts": 0.008
+        },
+        "relative_error": {
+          "layer_12": [
+            7.5e-09,
+            7.5e-09,
+            7.6e-09,
+            9.3e-09
+          ],
+          "layer_30": [
+            7.7e-09,
+            7.7e-09,
+            7.8e-09,
+            9.5e-09
+          ],
+          "parts": [
+            2,
+            4,
+            16,
+            64
+          ]
+        },
+        "parts_equal_separate_blocks": true
+      }
+    }
+  },
   "1214_ud_iq1_m_builds": {
     "pack": {
       "routed_weights": "UD-IQ1_M",

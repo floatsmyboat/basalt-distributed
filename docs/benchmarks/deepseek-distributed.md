@@ -29,6 +29,42 @@ The same revision behind the HTTP API, with vision on and 262,152 context slots,
 | Follow-up to that prompt | 84,352 of 84,369 tokens reused, 0.5 s end to end |
 | Two fresh images at once | Both correct, 122 tokens each at 16.6 and 20.8 tok/s |
 
+### Wider prompt blocks
+
+`678aa793d` reads prompts in blocks of 1,024, 2,048 or 4,096 tokens. These are HTTP API runs on the UD-IQ2_XXS pack with vision on. Each 11,000-token prompt was new and hid a code. Every code was found, and no run reported a worker failure.
+
+| Prompt block | 11,000-token prompt, alone | Beside a generating chat | That chat's longest pause | Least free memory on a worker GPU |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 | 576, 583 tok/s | 445 tok/s | 7.8 s | 1,050 MiB |
+| 2,048 | 652, 670, 668 tok/s | 503 tok/s | 6.9 s | 858 MiB |
+| 4,096 | 728, 731 tok/s | 554 tok/s | 6.2 s | 608 MiB |
+
+Every speed is one run. The sizes ran one after another, each on a fresh start, not in alternation. Prompts that repeat one word or line put more rows on a few experts, and left 731 MiB free at 2,048 and 365 MiB at 4,096.
+
+With 4,096-token blocks, three sessions and 131,080 context slots, one run each:
+
+| Test | Result |
+| --- | --- |
+| 68,589-token prompt with three hidden codes | All three right, 852 tok/s, 81.6 s end to end |
+| Follow-up to that prompt | 68,599 of 68,612 tokens reused, 0.9 s end to end |
+| 68,646-token prompt cancelled at 40 s and sent again | 36,864 tokens reused, 81.1 s for both together |
+
+At every block size, an 11,000-token prompt cancelled during its read and sent again went on from where it stopped (9,216 to 11,032 tokens reused), and a 5,500-token chat that had lost its slot came back from RAM in 0.3 s. At 2,048 and 4,096, one request with two images and four such requests at once were all answered correctly.
+
+#### Worker GPUs short of memory
+
+A worker GPU without room for a block runs it in parts. For this test another program took memory on all three worker GPUs until about 500 MiB was free on each, before the first prompt:
+
+| Prompt, 4,096-token blocks | 500 MiB free | Normal memory, two starts |
+| --- | ---: | ---: |
+| 12,589 tokens of text | 645 tok/s | 704, 705 tok/s |
+| 9,016 tokens, one word repeated | 567 tok/s | 708, 708 tok/s |
+| 8,415 tokens, one line repeated | 455 tok/s | 685, 687 tok/s |
+
+Blocks ran in up to 64 parts, with no worker failure. The two normal starts returned identical text and log probabilities. The short run found the code in the text prompt but worded the rest of that answer differently; its other two answers matched word for word. Its first-token log probabilities differed by 0.001 to 0.013. That is rounding: on two real layers, 0.5 to 0.8% of the values differed, by about 1e-8 of the output in all, and each part had exactly the bits of a separate block of its size.
+
+The block sizes, the 68,000-token prompts and the images were measured before blocks could run in parts. With parts, 11,000-token prompts read at 728 and 720 tok/s with 4,096-token blocks. One-chat and two-chat decode speed and the [quality check](#quality) were not run again for this revision.
+
 ### The published UD-IQ1_M pack
 
 The same chats, prompt and settings on the published 1214 pack, mean of two runs each, run in the order newest, oldest, oldest, newest:

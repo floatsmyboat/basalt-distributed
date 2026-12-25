@@ -111,9 +111,19 @@ describes the worker endpoints and resource snapshot. The coordinator runs atten
 caches and reads Engram from storage. The workers hold the routed experts, and the coordinator keeps token
 embeddings in RAM after worker admission.
 
-The tested HTTP configuration uses `--diag-rows 1024 --max-running 2` to batch prefill across workers and admit
-two decode sessions. Add `--vision dynamic` to the HTTP server for a pack with a vision projector. Encoding runs
-on the coordinator GPU. Leave room for the encoder and image workspaces in the coordinator card's expert budget.
+The tested HTTP configurations are `--diag-rows 4096 --max-running 3` and `--diag-rows 2048 --max-running 4`. A cluster
+admits up to four decode sessions.
+
+- **Prompt blocks:** `--diag-rows` is the tokens of a prompt block sent to the workers: 1024, 2048 or 4096. Wider blocks
+  read faster and need more free memory on every GPU. A worker GPU short of memory runs a block
+  [in parts](../architecture/expert-worker-compute.md#prompt-blocks), which is slower and rounds differently.
+- **Cancelled reads:** with the prompt cache on, a prompt whose client gave up stays in its slot until another prompt
+  takes it. The same prompt sent again goes on from there.
+- **Displaced chats:** `--conversation-cache-mib N` keeps the chats that lose their slot in the coordinator's RAM, so their
+  next turn does not read them again.
+- **Images:** add `--vision dynamic` to the HTTP server for a pack with a vision projector, with prompt blocks of 1024 or
+  more. Encoding runs on the coordinator GPU. Leave room for the encoder and image workspaces in that card's expert budget.
+
 Use `basalt plan-experts` to check the new placement before starting the workers.
 
 For the tested single-file 1214 v3 pack, adapt a local staging copy for this branch's v2 reader. Use
