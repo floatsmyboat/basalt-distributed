@@ -86,9 +86,13 @@ Flow Request::restore() {
     own_partial_from0 = false;   // the slot holds a read that gave way (BYIELD)
     own_partial_chunk = 0;
     const auto same_partial = [&](const BSlot& slot) {
-        return slot.partial && (slot.partial_prompt.empty() ||
-                                (slot.partial_prompt == ids32 && slot.partial_imgs == runtime_.req_imgs));
+        return same_read(slot, ids32) && (slot.partial_prompt.empty() || slot.partial_imgs == runtime_.req_imgs);
     };
+    // another prompt than the one part-read there: the slot goes back to a point this one can share
+    if (const int b = slot_b >= 0 ? slot_b : runtime_.slot0_solo() ? 0 : -1; b >= 0 && (size_t) b < runtime_.bs.size()) {
+        const BSlot& held = runtime_.bs[(size_t) b];
+        if (held.partial && held.partial_bound && !held.active && !same_partial(held)) runtime_.settle_read(b);
+    }
     if (in_slot) {
         slot_draft_out();
         solo_book = {std::move(runtime_.live), std::move(runtime_.live_imgs), runtime_.live_ok, runtime_.cvec_cached, std::move(runtime_.checks)};
@@ -111,7 +115,7 @@ Flow Request::restore() {
             own_partial_chunk = sb.partial_chunk;
         }
         sb.cached = false;
-        sb.partial = false;
+        sb.partial = sb.partial_bound = sb.partial_stopped = false;
         sb.partial_prompt.clear();
         sb.partial_imgs.clear();
         sb.checks.clear();
@@ -135,7 +139,7 @@ Flow Request::restore() {
                                    return basalt::core::conversation_ids_equal(a, n_ids, b);
                                });
         s0.cached = false;
-        s0.partial = false;
+        s0.partial = s0.partial_bound = s0.partial_stopped = false;
         s0.partial_prompt.clear();
         s0.partial_imgs.clear();
         if (!slot_draft_in(0)) runtime_.live_ok = false;   // the draft K/V with it

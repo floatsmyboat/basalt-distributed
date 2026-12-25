@@ -57,9 +57,12 @@ Flow Request::complete() {
         runtime_.live_ok = runtime_.o.prompt_cache > 0;
     }
     runtime_.ckd_finish();
-    // A stopped read still owns the cells before its completed checkpoints. Rewind its running state before its
-    // slot keeps them, rather than holding those checkpoints with an invalid live conversation (which no park moves out).
-    if (cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0) {
+    // A stopped read still owns the cells before its completed checkpoints. A model that can go on from where it stopped
+    // keeps it there; else its running state is rewound before its slot keeps them, rather than holding those
+    // checkpoints with an invalid live conversation (which no park moves out).
+    const bool stopped = cancelled && yielded_at < 0 && runtime_.o.prompt_cache > 0;
+    read_kept = stopped && keep_stopped_read();
+    if (stopped && !read_kept) {
         if (const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks)) {
             if (!checkpoint_mount(*c)) {
                 basalt::log::warn("basalt serve", "restoring a stopped prompt checkpoint failed (%s); the slot's prefix is dropped",
@@ -215,7 +218,7 @@ Flow Request::complete() {
     }
     if (in_slot && !in_batch) {   // the conversation stays in the slot it ran in (a batch admission's too, ended here)
         slot_state_back(slot_b);
-        if (yielded_at < 0) {   // (a read that gave way was parked in the slot already)
+        if (yielded_at < 0 && !read_kept) {   // (a read that gave way, or was kept, is in the slot already)
             BSlot& sb = runtime_.bs[(size_t) slot_b];
             auto sfx = std::move(sb.sfx);
             sb = BSlot{};

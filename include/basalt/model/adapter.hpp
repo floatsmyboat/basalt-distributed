@@ -208,6 +208,12 @@ public:
     virtual int64_t prefill_between_min_rows() const { return 0; }
     /// A text read can return at a committed boundary, keeping the session's KV, running state and draft context.
     virtual bool prefill_yieldable() const { return false; }
+    /// After a stop cut a prompt chunk short: the positions the session holds, from which the same prompt goes on as if it
+    /// had not stopped. -1: this model goes on only from a checkpoint.
+    virtual int64_t stopped_read() const { return -1; }
+    /// Whether any prompt that starts with the tokens held can go on from `pos`. False inside a read that left rows short
+    /// for its own end: only that prompt goes on from there.
+    virtual bool whole_at(int64_t pos) const { (void) pos; return true; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).

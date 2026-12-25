@@ -1,5 +1,6 @@
 // src/program/serve/session_pool.cpp - the session server over a KV pool: a conversation's cells leaving VRAM and coming
 // back, the yields, and the memory replies.
+#include "prompt_parts.hpp"
 #include "session_runtime.hpp"
 
 namespace basalt::program::serve {
@@ -122,13 +123,45 @@ std::vector<std::pair<double, int>> SessionRuntime::pool_idle(int keep, bool sol
     if (disk.writing_here()) return idle;
     for (int b = 0; b < (int) bs.size(); ++b) {
         const BSlot& sl = bs[(size_t) b];
-        if (b != keep && sl.cached && !sl.active && !sl.partial) idle.emplace_back(sl.idle_busy, b);
+        if (b != keep && sl.cached && !sl.active && (!sl.partial || sl.partial_stopped)) idle.emplace_back(sl.idle_busy, b);
     }
     if (solo && keep != 0 && !solo_busy && solo_out == nullptr && live_ok && !live.empty() &&
         (bs.empty() || (!bs[0].cached && !bs[0].active)))
         idle.emplace_back(solo_idle_busy, -1);
     std::sort(idle.begin(), idle.end());
     return idle;
+}
+
+void SessionRuntime::settle_read(int b) {
+    BSlot& sl = bs[(size_t) b];
+    if (!sl.partial) return;
+    ckd_finish();
+    sl.partial = sl.partial_from0 = sl.partial_bound = sl.partial_stopped = false;
+    sl.partial_chunk = 0;
+    sl.partial_prompt.clear();
+    sl.partial_imgs.clear();
+    const int64_t held = (int64_t) sl.ids.size();
+    if (const ConvCheckpoint* c = stopped_prompt_checkpoint(sl.checks)) {
+        const int active = active_;
+        set_active(b);
+        const basalt::model::Result r = restore_running_from(c->state_a, (int64_t) c->ids.size());
+        set_active(active);
+        if (r.ok()) {
+            sl.ids = c->ids;
+            sl.imgs = c->imgs;
+            if (b == 0 && slot0_solo()) {   // the solo session holds the same conversation (SessionRequest::hold_read)
+                (solo_out != nullptr ? solo_out->live : live) = sl.ids;
+                (solo_out != nullptr ? solo_out->live_imgs : live_imgs) = sl.imgs;
+            }
+            basalt::log::info("basalt serve", "slot %d's part-read prompt of %lld tokens goes back to its checkpoint at %zu",
+                              b, (long long) held, sl.ids.size());
+            return;
+        }
+        basalt::log::warn("basalt serve", "slot %d's part-read prompt: its checkpoint did not mount (%s); the slot is emptied",
+                          b, r.message.c_str());
+    }
+    sl.cached = false;
+    drop_slot(b);
 }
 
 /// Idle conversation `b` (a batch slot, -1: the solo session's) out of VRAM and its cells back to the pool: into the RAM
@@ -140,6 +173,14 @@ std::vector<std::pair<double, int>> SessionRuntime::pool_idle(int keep, bool sol
 /// given, is set when one of those windows failed (the conversation has left VRAM then, too).
 bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
+    if (b >= 0 && bs[(size_t) b].partial) {   // a stopped read: neither tier takes it as it stands
+        if (yield) {
+            bs[(size_t) b].park_noted = bs[(size_t) b].idle_busy;
+            return false;
+        }
+        settle_read(b);
+        if (!bs[(size_t) b].cached) return true;
+    }
     const auto t0 = Clock::now();
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : live;
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;

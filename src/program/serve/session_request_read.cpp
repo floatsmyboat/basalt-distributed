@@ -1,5 +1,6 @@
 // src/program/serve/session_request_read.cpp - a session server request's prompt: its room at admission, its images, and
 // the read of its windows.
+#include "prompt_parts.hpp"
 #include "session_runtime.hpp"
 
 namespace basalt::program::serve {
@@ -109,7 +110,7 @@ Flow SessionRequest::read_to(int64_t to) {
         if (!prompt_first_windows(rt_.bs, [&] { return runtime_.halted(); },
                                   [&] { return rt_.prompt_window_ready(); },
                                   [&] { return rt_.next_batch_window(); })) return Flow::error;
-        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        if (runtime_.halted()) return stop_read();
     }
     if (at == read_from)
         for (next_block_ = 0; next_block_ < blocks_.size() && blocks_[next_block_].at < at;) ++next_block_;
@@ -141,6 +142,7 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.cached = true;
         sl.partial = true;
         sl.partial_from0 = read_from == 0 || resumed_from0;
+        sl.partial_bound = !rt_.session().whole_at(at);
         sl.partial_chunk = chunk_rows;
         sl.partial_prompt = ids32;
         sl.partial_imgs = runtime_.req_imgs;
@@ -168,6 +170,7 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool cap_span = can_yield || blocks_.size() > 64;
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     while (at < to) {
+        read_began_ = true;
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
                                        blocks_[next_block_].at + blocks_[next_block_].n_rows <= to;
         const bool coalesce_mixed = mixed_capable && has_block_in_span &&
@@ -306,7 +309,7 @@ Flow SessionRequest::read_to(int64_t to) {
                     if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); },
                                                [&] { return rt_.next_batch_window(); })) return Flow::error;
                     if (!rt_.drain_split_pipeline()) return Flow::error;
-                    if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+                    if (runtime_.halted()) return stop_read();
                     continue;   // the synchronized chunk already reported its progress
                 }
             }
@@ -330,7 +333,7 @@ Flow SessionRequest::read_to(int64_t to) {
             std::printf("ERR %s\n", r.message.c_str());
             return Flow::error;
         }
-        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        if (runtime_.halted()) return stop_read();
         runtime_.pp_reached = std::max(runtime_.pp_reached, at);
         progress_line("PP", at);
         // The full projected block has landed. Keep the image and its state together.
@@ -395,6 +398,53 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     return res;
 }
 
+// Slot `b` keeps the prompt read so far, its first `upto` tokens, marked partial.
+void SessionRequest::hold_read(int b, int64_t upto) {
+    runtime_.ckd_finish();
+    BSlot& sb = runtime_.bs[(size_t) b];
+    auto sfx = std::move(sb.sfx);
+    sb = BSlot{};
+    sb.sfx = std::move(sfx);
+    sb.ids.assign(ids32.begin(), ids32.begin() + upto);
+    sb.imgs = runtime_.imgs_below(runtime_.req_imgs, upto);
+    sb.cvec = runtime_.cvec_cached;
+    sb.cached = true;
+    sb.partial = true;
+    sb.partial_from0 = read_from == 0 || resumed_from0;
+    sb.partial_bound = !rt_.session().whole_at(upto);
+    sb.partial_prompt = ids32;
+    sb.partial_imgs = runtime_.req_imgs;
+    sb.checks = runtime_.checks;
+    sb.idle_busy = runtime_.busy_now();
+    if (b == 0 && runtime_.slot0_solo()) {
+        runtime_.live = sb.ids;
+        runtime_.live_imgs = sb.imgs;
+        runtime_.live_ok = true;
+    }
+}
+
+Flow SessionRequest::stop_read() {
+    cancelled = true;
+    if (read_began_) held_ = rt_.session().stopped_read();   // before that the session may hold another conversation's rows
+    return Flow::quit;
+}
+
+// A client that gave up on a long prompt often sends the same one again. The read stays in its slot as one that gave way
+// does (yield_admission), and that prompt goes on from there. Stopping for checkpoints instead would cost every long read:
+// a model that skips layers far from a read's end runs them all before each stop.
+bool SessionRequest::keep_stopped_read() {
+    const int b = in_slot ? slot_b : runtime_.slot0_solo() ? 0 : -1;
+    if (b < 0 || (size_t) b >= runtime_.bs.size() || ppl != nullptr) return false;
+    // stopped before it read anything: the slot still holds what the request went on from
+    if (!read_began_ && from_live && rt_.session().stopped_read() == resume) held_ = resume;
+    const ConvCheckpoint* c = stopped_prompt_checkpoint(runtime_.checks);
+    if (!keeps_stopped_read(held_, n, c != nullptr ? (int64_t) c->ids.size() : 0, blocks_)) return false;
+    hold_read(b, held_);
+    runtime_.bs[(size_t) b].partial_stopped = true;
+    basalt::log::info("basalt serve", "slot %d keeps the stopped read at %lld of %lld tokens", b, (long long) held_, (long long) n);
+    return true;
+}
+
 // A batch admission's read gives way to a shorter waiting request when the server asks (BYIELD <slot>): the slot keeps the
 // prompt read so far (cells and running state at `at`, a chunk boundary of the canonical grid), marked partial, and the
 // same request goes on from there when it is admitted again (request_restore.cpp), reading the same chunks it would have.
@@ -408,26 +458,7 @@ bool SessionRequest::yield_admission() {
         if (it == runtime_.in_lines.end()) return false;
         runtime_.in_lines.erase(it);
     }
-    runtime_.ckd_finish();
-    BSlot& sb = runtime_.bs[(size_t) b];
-    auto sfx = std::move(sb.sfx);
-    sb = BSlot{};
-    sb.sfx = std::move(sfx);
-    sb.ids.assign(ids32.begin(), ids32.begin() + at);
-    sb.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
-    sb.cvec = runtime_.cvec_cached;
-    sb.cached = true;
-    sb.partial = true;
-    sb.partial_from0 = read_from == 0 || resumed_from0;
-    sb.partial_prompt = ids32;
-    sb.partial_imgs = runtime_.req_imgs;
-    sb.checks = runtime_.checks;
-    sb.idle_busy = runtime_.busy_now();
-    if (b == 0 && runtime_.slot0_solo()) {
-        runtime_.live = sb.ids;
-        runtime_.live_imgs = sb.imgs;
-        runtime_.live_ok = true;
-    }
+    hold_read(b, at);
     runtime_.pp_reached = std::max(runtime_.pp_reached, at);
     yielded_at = at;
     yielded_slot = b;
@@ -480,10 +511,11 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
             std::printf("ERR %s\n", r.message.c_str());
             return Flow::error;
         }
+        read_began_ = true;
         at += keep;
         runtime_.pp_reached = std::max(runtime_.pp_reached, at);
         progress_line("PP", at);
-        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        if (runtime_.halted()) return stop_read();
     }
     return Flow::proceed;
 }

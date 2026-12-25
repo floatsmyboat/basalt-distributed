@@ -22,6 +22,21 @@ const Checkpoint* stopped_prompt_checkpoint(const std::vector<Checkpoint>& check
     return best;
 }
 
+/// Whether `prompt` is the one whose read a slot holds part of (BSlot::partial); its pictures are the caller's to compare.
+template <class Slot>
+bool same_read(const Slot& s, const std::vector<int32_t>& prompt) {
+    return s.partial && (s.partial_prompt.empty() || s.partial_prompt == prompt);
+}
+
+/// Whether a read that a stop cut short at `held` of `n` tokens stays in its slot: past `checkpoint`, the longest it could
+/// go back to, with the last token still to read, and at no picture's inside (`blocks`: at, n_rows).
+template <class Block>
+bool keeps_stopped_read(int64_t held, int64_t n, int64_t checkpoint, const std::vector<Block>& blocks) {
+    if (held < 1 || held > n - 1 || held <= checkpoint) return false;
+    return std::none_of(blocks.begin(), blocks.end(),
+                        [held](const Block& b) { return b.at < held && held < b.at + b.n_rows; });
+}
+
 /// Where a prompt read from `resume` stops for its turn checkpoint (-1: none), the checkpoint the chat's next turn resumes
 /// from: before the last `turn_token` in (resume, end) that opens the reply's own header (`reply_role`), which the next
 /// turn's rendering may write differently. A template whose turn token opens no reply (`reply_role` -1: the user's turn

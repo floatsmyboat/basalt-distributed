@@ -144,6 +144,7 @@ protected:
     struct DoneCounts { int64_t hits = 0, lookups = 0, ram_blobs = 0, file_blobs = 0; double file_mb = 0; int64_t offloaded = 0; };
     int64_t yielded_at{};
     int yielded_slot{};
+    bool read_kept{};   ///< a stop cut the read short and its slot holds it (keep_stopped_read)
     int64_t turn_at{};
     int64_t root_at{};
     int64_t media_at{};
@@ -180,6 +181,9 @@ protected:
     virtual float default_relax() const { return 0.0f; }
     // ---- the end of a request
     virtual Flow complete_begin() { return Flow::proceed; }
+    /// A stopped read stays in its slot, for the same prompt to go on from when it is sent again. False: it goes back to
+    /// its longest checkpoint.
+    virtual bool keep_stopped_read() { return false; }
     virtual DoneCounts done_counts() { return {}; }
     virtual bool tiers_settle() { return true; }
     virtual bool admit_draft() { return true; }

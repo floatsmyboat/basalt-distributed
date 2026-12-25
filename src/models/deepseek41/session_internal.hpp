@@ -211,6 +211,8 @@ public:
     int prefill_window_rows() const override { return prefillp::kGridChunk; }
     int prefill_alone_rows() const override { return prefillp::kHomeChunk; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    int64_t stopped_read() const override { return m_.cluster_wide_prefill() ? (int64_t) hist_.size() : -1; }
+    bool whole_at(int64_t pos) const override { return prefillp::may_save(pos, whole_from_); }
 
     // ---- batch windows (docs/architecture/batching.md): several sessions' windows in one pass through the weights, on this
     // session's scratch and stream. Each conversation keeps its caches, window ring and compressor state (its layer ops),

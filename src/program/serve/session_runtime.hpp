@@ -76,6 +76,7 @@ public:
     int64_t preempted_total_ = 0;
     bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
+    void settle_read(int b) override;
     bool vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) override;
     void sleep_command(bool down, std::string& e, std::string& reply) override;
     void between_requests(const std::string&) override {}
@@ -326,6 +327,10 @@ private:
     Flow read_windows(int64_t to, int fw);
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
+    void hold_read(int b, int64_t upto);
+    bool keep_stopped_read() override;
+    /// A stop while the prompt is read: where the session stands then (held_), for keep_stopped_read.
+    Flow stop_read();
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
     void slot_init(BSlot& sl) override;
     bool disk_kv_in_files(bool whole) const override { return !whole && rt_.session().streams_cells(); }
@@ -360,6 +365,8 @@ private:
     std::string error_;
     bool refused_ = false;   // the last window was refused (Status::Refused): the request ends, the engine serves on
     size_t next_block_ = 0;
+    bool read_began_ = false;   ///< a part of the prompt went into the session
+    int64_t held_ = -1;   ///< the positions the session held when a stop ended the read (-1: none did, or it cannot go on)
     double live_ms_ = -1e9;
 };
 

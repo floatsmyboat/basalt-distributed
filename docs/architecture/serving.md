@@ -41,6 +41,10 @@ asks for a return before another chunk is queued. The adapter fills its committe
 work, running state and draft context have landed and shared prompt workspaces have been returned. A cancellation's
 `stop` callback does not provide that guarantee. The resumed part keeps its original chunk partition.
 
+A cancelled read goes back to its longest checkpoint, unless the model can go on from where it stopped
+(`ModelSession::stopped_read`, DeepSeek with expert workers). Then the slot keeps it for the same prompt sent again, and
+gives it up to any other prompt that needs the slot (`keep_stopped_read`, `settle_read`).
+
 The session driver parks a solo read in its own slot with the prompt cache enabled. A projected image block runs
 to completion before a yield, including a checkpoint that ends at its boundary. The parked prefix carries the image
 keys for committed rows, and the chunk partition is reused only when all image keys and token IDs match.

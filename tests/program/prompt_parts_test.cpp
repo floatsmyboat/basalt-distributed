@@ -41,6 +41,25 @@ int run_prompt_parts_test() {
         imgs.clear();
         check(media_prefix_boundary(imgs, 0, 60) == -1, "text requests add no checkpoint");
     }
+    {
+        using basalt::program::serve::keeps_stopped_read;
+        using basalt::program::serve::same_read;
+        struct Picture { int64_t at; int n_rows; };
+        const std::vector<Picture> none, one{{40, 20}};
+        check(keeps_stopped_read(4096, 100000, 0, none), "a stopped read past every checkpoint stays");
+        check(keeps_stopped_read(99999, 100000, 0, none), "a read stopped with only the last token to go stays");
+        check(!keeps_stopped_read(100000, 100000, 0, none), "a stop past the prompt is no part of its read");
+        check(!keeps_stopped_read(0, 100000, 0, none) && !keeps_stopped_read(-1, 100000, 0, none),
+              "nothing read, or a model that goes on only from checkpoints");
+        check(!keeps_stopped_read(4096, 100000, 4096, none) && !keeps_stopped_read(4096, 100000, 5000, none),
+              "a checkpoint as far as the stop is as good, and any prompt can use it");
+        check(!keeps_stopped_read(50, 100, 0, one), "a read never stays inside a picture");
+        check(keeps_stopped_read(40, 100, 0, one) && keeps_stopped_read(60, 100, 0, one), "it stays before or after one");
+        struct Held { bool partial; std::vector<int32_t> partial_prompt; };
+        check(same_read(Held{true, {1, 2, 3}}, {1, 2, 3}) && !same_read(Held{true, {1, 2, 3}}, {1, 2, 3, 4}),
+              "only the prompt whose read it is goes on from it");
+        check(!same_read(Held{false, {}}, {1}) && same_read(Held{true, {}}, {1}), "a whole conversation is no part-read prompt");
+    }
     // Qwen: the turn token opens every turn, the reply's too
     std::vector<int64_t> chat;
     turn(chat, kSystem, 3000);

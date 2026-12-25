@@ -1,5 +1,6 @@
 // src/program/serve/prompt_handles.cpp - prompts held by handle, and what the idle slots hold of them (the slots).
 #include "prefix_anchor.hpp"
+#include "prompt_parts.hpp"
 #include "state.hpp"
 
 namespace basalt::program::serve {
@@ -20,8 +21,10 @@ std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& p
         out[b].held = (int64_t) h->size();
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
-        int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
-                                   !media && text_tokenizer_note.empty(), bytes);
+        // a part-read prompt that only its own request can go on with offers another one its checkpoints
+        const bool bound = bs[b].partial && bs[b].partial_bound && !same_read(bs[b], prompt);
+        int64_t match = bound ? 0 : slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
+                                               !media && text_tokenizer_note.empty(), bytes);
         // a checkpoint the prompt continues: the slot's canonical history, past the reply the model wrote in tokens
         // the client never sends back (its thinking), so the ids part but the bytes of the reply do not.  Counted only
         // inside what the slot's ids share, so a system prompt both conversations start with names neither.

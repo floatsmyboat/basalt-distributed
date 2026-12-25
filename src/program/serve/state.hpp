@@ -436,7 +436,9 @@ public:
         // a prompt read that gave way to a waiting request (BYIELD): `ids` is the part read so far, and the same
         // request continues from it (the read goes on with the same chunks; `from0`: it had started at token 0;
         // `chunk`: the chunk of a read beside decoding slots, whose rest is read beside them in it, else 0)
-        bool partial = false, partial_from0 = false;
+        // `bound`: only that request's prompt can go on from it (ModelSession::whole_at); `stopped`: its request was
+        // cancelled, so nothing waits for it and the slot may be given back (settle_read)
+        bool partial = false, partial_from0 = false, partial_bound = false, partial_stopped = false;
         int64_t partial_chunk = 0;
         // A resumable partition belongs to the exact prompt, including the image rows behind its pad tokens.
         std::vector<int32_t> partial_prompt;
@@ -485,6 +487,8 @@ public:
     // ---- the slots: the slots' rounds (batch_round.cpp), the same for every model
     /// The session slot `b` decodes in.
     virtual basalt::model::ModelSession& slot_session(int b) = 0;
+    /// Slot `b`'s part-read prompt (BSlot::partial) that no request goes on with, back at its longest checkpoint.
+    virtual void settle_read(int b) { (void) b; }
     /// Slot `b`'s running state at its position, as its conversation's turn checkpoint (a prompt it read in its windows):
     /// the slot keeps it, its shortest one and its turn end before it, as an admission leaves them
     /// (select_slot_checkpoints).

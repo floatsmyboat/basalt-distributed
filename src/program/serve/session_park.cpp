@@ -52,6 +52,7 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     }
     for (int b = 0; b < (int) bs.size() && written < limit; ++b) {
         BSlot& sl = bs[(size_t) b];
+        if (at_exit && sl.partial_stopped) settle_read(b);
         if (!sl.cached || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.cvec)) continue;
         set_active(b);
         spill(sl.ids, sl.imgs, sl.checks, sl.cvec);
