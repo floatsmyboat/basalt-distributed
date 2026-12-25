@@ -49,6 +49,19 @@ on the requests before it. The trades follow counts, never times: the same reque
 the same trades and return the same bits. `basalt worker --fixed-homes` keeps every expert where it was
 loaded.
 
+## Prompt blocks
+
+A prompt block of up to 4,096 tokens runs on the cards alone, which return each token's weighted sum. A card's buffers grow
+with the rows it runs and are kept for the next block. When a block's buffers do not fit beside a small reserve for the
+kernels' scratch, the card runs it in 2, 4, 8 or more near-equal token ranges, one after another. The worker's log names
+each new highest number of parts. A card without room for one token's rows fails the request, which ends the cluster.
+
+A part has exactly the bits of a block of its own tokens. They can differ from the whole block's in the last bits, because
+the kernels cut a product between processors where the row count puts it. So a prompt's output can depend on the free
+memory of the worker cards, as it does on the block size.
+
+## Requests and timing
+
 A request is computed on the thread that received it. Beside it, one thread per connection looks at the socket every
 few milliseconds without reading from it, to notice disconnect, pipelined input or the deadline, and sends due telemetry.
 After an Execute the worker watches for the next request without sleeping for a few milliseconds, because a sleeping core

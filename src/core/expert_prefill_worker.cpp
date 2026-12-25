@@ -1,9 +1,11 @@
 #include "basalt/core/expert_prefill_worker.hpp"
 
 #include "basalt/core/expert_prefill_gpu.hpp"
+#include "basalt/core/expert_prefill_parts.hpp"
 #include "basalt/core/expert_store.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/log.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
 #include <cuda_runtime.h>
@@ -21,6 +23,7 @@ namespace {
 namespace mmq = basalt::prefill::mmq;
 using Clock = std::chrono::steady_clock;
 constexpr int kGroup = 8;
+constexpr uint64_t kKeepFree = 128ull << 20;   // left on the card for the kernels' own scratch
 
 uint64_t elapsed(Clock::time_point start) {
     return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
@@ -34,6 +37,47 @@ struct Group {
     std::vector<uint32_t> routes;
 };
 
+/// The rows a card runs for some tokens of a block, their experts in groups of kGroup.
+struct Part {
+    PrefillPart range;
+    std::vector<Group> groups;           ///< the experts with a row here
+    std::vector<int32_t> token_rows;     ///< row -> token of the block
+    std::vector<int32_t> route_map;      ///< token and pick -> row, -1: another card's
+    std::vector<float> route_weights;
+    std::vector<std::array<int32_t, kGroup + 1>> boundaries;
+    size_t group_rows = 0;               ///< the most rows of one group: its products' inputs and hidden rows
+};
+std::vector<Part> divide(const ExpertComputeRequest& req, const std::vector<Group>& groups, uint32_t n) {
+    std::vector<Part> parts(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        Part& part = parts[i];
+        part.range = prefill_part(req.tokens, n, i);
+        const uint32_t first = part.range.first * req.picks, last = first + part.range.tokens * req.picks;
+        for (const Group& group : groups) {
+            Group mine{group.blob, {}};
+            for (const uint32_t route : group.routes)
+                if (req.routes[route].row >= first && req.routes[route].row < last) mine.routes.push_back(route);
+            if (!mine.routes.empty()) part.groups.push_back(std::move(mine));
+        }
+        part.route_map.assign(last - first, -1);
+        part.route_weights.resize(last - first);
+        part.boundaries.resize((part.groups.size() + kGroup - 1) / kGroup);
+        for (size_t g = 0; g < part.groups.size(); ++g) {
+            auto& bounds = part.boundaries[g / kGroup];
+            for (const uint32_t route : part.groups[g].routes) {
+                const auto row = req.routes[route].row;
+                part.route_map[row - first] = (int32_t)part.token_rows.size();
+                part.route_weights[row - first] = req.weights[route];
+                part.token_rows.push_back((int32_t)(row / req.picks));
+            }
+            const size_t at = g % kGroup;
+            bounds[at + 1] = bounds[at] + (int32_t)part.groups[g].routes.size();
+            part.group_rows = std::max(part.group_rows, (size_t)bounds[at + 1]);
+        }
+    }
+    return parts;
+}
+
 struct Device {
     int index;
     /// Memory that grows with the blocks sent: a card holds the rows of the experts it runs, not every row of a block.
@@ -41,7 +85,11 @@ struct Device {
         void* data = nullptr;
         size_t bytes = 0;
     };
-    Buffer token, map, ident, x, weight, gu, rows, sum, q_token, q_input, q_hidden;
+    enum { kToken, kMap, kIdent, kX, kWeight, kGu, kRows, kSum, kQToken, kQInput, kQHidden, kBuffers };
+    using Sizes = std::array<size_t, kBuffers>;
+    std::array<Buffer, kBuffers> buffers;
+    int64_t numbered = 0;      ///< the rows kIdent numbers
+    uint32_t most_parts = 1;   ///< the most parts a block needed so far
     float* host = nullptr;
     size_t host_bytes = 0;
     cudaStream_t compute = nullptr, copy = nullptr;
@@ -67,8 +115,7 @@ struct Device {
             if (slot.blobs) cudaFree(slot.blobs);
         }
         for (void* p : allocations) cudaFree(p);
-        for (const Buffer* b : {&token, &map, &ident, &x, &weight, &gu, &rows, &sum, &q_token, &q_input, &q_hidden})
-            if (b->data) cudaFree(b->data);
+        release();
         if (host) cudaFreeHost(host);
         if (compute) cudaStreamDestroy(compute);
         if (copy) cudaStreamDestroy(copy);
@@ -80,26 +127,47 @@ struct Device {
         allocations.push_back(memory);
         out = static_cast<T*>(memory);
     }
-    /// `buffer` with room for `bytes`, a quarter more when it grows: the rows a card runs vary from layer to layer.
-    /// Both streams are idle here.
-    template<typename T>
-    T* room(Buffer& buffer, size_t bytes) {
-        if (buffer.bytes < bytes) {
-            if (buffer.data) check(cudaFree(buffer.data));
-            buffer = {};
-            for (const size_t size : {bytes + bytes / 4, bytes}) {
-                if (cudaMalloc(&buffer.data, size) == cudaSuccess) {
-                    buffer.bytes = size;
-                    break;
-                }
-                buffer.data = nullptr;
-            }
-            if (!buffer.data)
-                throw std::runtime_error("GPU " + std::to_string(index) + " has no room for " +
-                                         std::to_string((bytes + (1u << 20) - 1) >> 20) +
-                                         " MiB of prompt workspace; use a smaller prompt block");
+    void release() {
+        for (Buffer& b : buffers) {
+            if (b.data) cudaFree(b.data);
+            b = {};
         }
-        return static_cast<T*>(buffer.data);
+        numbered = 0;
+    }
+    template<typename T>
+    T* at(int buffer) const { return static_cast<T*>(buffers[(size_t)buffer].data); }
+    /// Buffers of at least `need` bytes, a quarter more where one grows and the card has it: the rows a card runs vary
+    /// from layer to layer. False: they do not fit, and the block runs in smaller parts. Both streams are idle here.
+    bool fit(const Sizes& need) {
+        Sizes held;
+        for (size_t i = 0; i < held.size(); ++i) held[i] = buffers[i].bytes;
+        if (prefill_room(need, held, 0, 0) == PrefillRoom::Held) return true;
+        size_t free = 0, total = 0;
+        check(cudaMemGetInfo(&free, &total));
+        const PrefillRoom room = prefill_room(need, held, free, kKeepFree);
+        if (room == PrefillRoom::Short) return false;
+        if (room == PrefillRoom::Rebuild) {
+            release();
+            held = {};
+        }
+        Sizes roomy = need;
+        for (size_t i = 0; i < roomy.size(); ++i) roomy[i] = need[i] > held[i] ? need[i] + need[i] / 4 : held[i];
+        const bool spare = room == PrefillRoom::Grow && prefill_room(roomy, held, free, kKeepFree) == PrefillRoom::Grow;
+        for (size_t i = 0; i < need.size(); ++i) {
+            Buffer& b = buffers[i];
+            if (b.bytes >= need[i]) continue;
+            if (b.data) check(cudaFree(b.data));
+            b = {};
+            if (i == kIdent) numbered = 0;
+            const size_t bytes = spare ? roomy[i] : need[i];
+            if (cudaMalloc(&b.data, bytes) != cudaSuccess) {   // the free memory lies in pieces
+                b.data = nullptr;
+                release();
+                return false;
+            }
+            b.bytes = bytes;
+        }
+        return true;
     }
     void init() {
         OnDevice here(index);
@@ -119,7 +187,6 @@ struct Device {
              const std::vector<Group>& groups, const std::atomic<bool>& cancel) {
         OnDevice here(index);
         const int width = int(req.width), hidden = int(layout.n_ff);
-        const size_t pairs = size_t(req.tokens) * req.picks;
         const size_t activation_bytes = (size_t)req.tokens * req.width * sizeof(float);
         const size_t stride = (layout.bytes + 255) & ~size_t(255);
         if (!mmq::fits(layout.gu_type, 2 * hidden) || !mmq::fits(layout.d_type, width) ||
@@ -133,28 +200,13 @@ struct Device {
                 slot.blobs = nullptr;
                 check(cudaFree(old));
             }
-            check(cudaMalloc((void**)&slot.blobs, stride * kGroup));
+            if (cudaMalloc((void**)&slot.blobs, stride * kGroup) != cudaSuccess) {
+                release();   // the block's own buffers come back below, in parts if need be
+                check(cudaMalloc((void**)&slot.blobs, stride * kGroup));
+            }
             slot.stride = stride;
         }
 
-        std::vector<int32_t> token_rows;
-        std::vector<int32_t> route_map(pairs, -1);
-        std::vector<float> route_weights(pairs);
-        std::vector<std::array<int32_t, kGroup + 1>> boundaries((groups.size() + kGroup - 1) / kGroup);
-        for (size_t g = 0; g < groups.size(); ++g) {
-            auto& bounds = boundaries[g / kGroup];
-            for (uint32_t route_index : groups[g].routes) {
-                const auto row = req.routes[route_index].row;
-                route_map[row] = (int32_t)token_rows.size();
-                route_weights[row] = req.weights[route_index];
-                token_rows.push_back((int32_t)(row / req.picks));
-            }
-            const int at = (int)(g % kGroup);
-            bounds[(size_t)at + 1] = bounds[(size_t)at] + (int32_t)groups[g].routes.size();
-        }
-        size_t group_rows = 0;   // the most rows of one group: its products' inputs and hidden rows
-        for (const auto& bounds : boundaries)
-            group_rows = std::max(group_rows, (size_t)*std::max_element(bounds.begin(), bounds.end()));
         if (host_bytes < activation_bytes) {
             if (host) check(cudaFreeHost(host));
             host = nullptr;
@@ -162,18 +214,34 @@ struct Device {
             check(cudaMallocHost((void**)&host, activation_bytes));
             host_bytes = activation_bytes;
         }
-        auto* d_token = room<int32_t>(token, token_rows.size() * sizeof(int32_t));
-        auto* d_map = room<int32_t>(map, pairs * sizeof(int32_t));
-        auto* d_weight = room<float>(weight, pairs * sizeof(float));
-        auto* d_rows = room<float>(rows, token_rows.size() * width * sizeof(float));
-        auto* d_sum = room<float>(sum, activation_bytes);
-        auto* d_gu = room<float>(gu, group_rows * hidden * 2 * sizeof(float));
-        auto* d_q_token = room<uint8_t>(q_token, mmq::q8_bytes(req.tokens, width));
-        auto* d_q_input = room<uint8_t>(q_input, mmq::q8_bytes((int64_t)group_rows, width));
-        auto* d_q_hidden = room<uint8_t>(q_hidden, mmq::q8_bytes((int64_t)group_rows, hidden));
-        auto* d_x = req.q8.empty() ? room<float>(x, activation_bytes) : nullptr;
-        const size_t numbered = ident.bytes;
-        auto* d_ident = room<int32_t>(ident, token_rows.size() * sizeof(int32_t));
+        std::vector<Part> parts;
+        for (uint32_t n = 1;; n = std::min(2 * n, req.tokens)) {
+            parts = divide(req, groups, n);
+            Sizes need{};
+            need[kQToken] = mmq::q8_bytes(req.tokens, width);
+            need[kX] = req.q8.empty() ? activation_bytes : 0;
+            const auto most = [&](int buffer, size_t bytes) { need[(size_t)buffer] = std::max(need[(size_t)buffer], bytes); };
+            for (const Part& part : parts) {
+                const size_t pairs = size_t(part.range.tokens) * req.picks, active = part.token_rows.size();
+                most(kToken, active * sizeof(int32_t));
+                most(kIdent, active * sizeof(int32_t));
+                most(kMap, pairs * sizeof(int32_t));
+                most(kWeight, pairs * sizeof(float));
+                most(kRows, active * width * sizeof(float));
+                most(kSum, size_t(part.range.tokens) * width * sizeof(float));
+                most(kGu, part.group_rows * hidden * 2 * sizeof(float));
+                most(kQInput, mmq::q8_bytes((int64_t)part.group_rows, width));
+                most(kQHidden, mmq::q8_bytes((int64_t)part.group_rows, hidden));
+            }
+            if (fit(need)) break;
+            if (n == req.tokens)
+                throw std::runtime_error("GPU " + std::to_string(index) + " has no room for one token's prompt workspace");
+        }
+        if (parts.size() > most_parts) {
+            most_parts = (uint32_t)parts.size();
+            basalt::log::info("basalt worker", "GPU %d is short of memory: a prompt block of %u tokens runs in %u parts",
+                              index, req.tokens, most_parts);
+        }
         // Buffers above remain alive until both streams have drained, including on exception.
         struct Drain {
             Device& device;
@@ -182,19 +250,43 @@ struct Device {
                 cudaStreamSynchronize(device.compute);
             }
         } drain{*this};
-        if (ident.bytes != numbered) mmq::iota(d_ident, (int64_t)(ident.bytes / sizeof(int32_t)), compute);
-
+        if (const auto rows = (int64_t)(buffers[kIdent].bytes / sizeof(int32_t)); numbered != rows) {
+            mmq::iota(at<int32_t>(kIdent), rows, compute);
+            numbered = rows;
+        }
         if (req.q8.empty()) {
-            check(cudaMemcpyAsync(d_x, req.activations.data(), activation_bytes, cudaMemcpyHostToDevice, compute));
-            mmq::quantize(d_x, nullptr, d_q_token, layout.gu_type, width, width, req.tokens, compute);
+            check(cudaMemcpyAsync(at<float>(kX), req.activations.data(), activation_bytes, cudaMemcpyHostToDevice, compute));
+            mmq::quantize(at<float>(kX), nullptr, at<void>(kQToken), layout.gu_type, width, width, req.tokens, compute);
         } else {
             if (req.q8.size() != mmq::q8_payload_bytes(req.tokens, width))
                 throw std::runtime_error("prefill q8 wire shape disagrees with MMQ");
-            check(cudaMemcpyAsync(d_q_token, req.q8.data(), req.q8.size(), cudaMemcpyHostToDevice, compute));
+            check(cudaMemcpyAsync(at<void>(kQToken), req.q8.data(), req.q8.size(), cudaMemcpyHostToDevice, compute));
         }
-        check(cudaMemcpyAsync(d_token, token_rows.data(), token_rows.size() * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
-        check(cudaMemcpyAsync(d_map, route_map.data(), pairs * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
-        check(cudaMemcpyAsync(d_weight, route_weights.data(), pairs * sizeof(float), cudaMemcpyHostToDevice, compute));
+        for (const Part& part : parts) {
+            if (cancel.load()) return;
+            run_part(layout, req, part, cancel);
+        }
+    }
+
+    void run_part(const kernels::NativeExpertLayout& layout, const ExpertComputeRequest& req, const Part& part,
+                  const std::atomic<bool>& cancel) {
+        const int width = int(req.width), hidden = int(layout.n_ff);
+        const auto& groups = part.groups;
+        const auto& token_rows = part.token_rows;
+        const auto& boundaries = part.boundaries;
+        auto* d_token = at<int32_t>(kToken);
+        auto* d_map = at<int32_t>(kMap);
+        auto* d_weight = at<float>(kWeight);
+        auto* d_ident = at<int32_t>(kIdent);
+        auto* d_rows = at<float>(kRows);
+        auto* d_sum = at<float>(kSum);
+        auto* d_gu = at<float>(kGu);
+        auto* d_q_input = at<uint8_t>(kQInput);
+        auto* d_q_hidden = at<uint8_t>(kQHidden);
+        if (!token_rows.empty())
+            check(cudaMemcpyAsync(d_token, token_rows.data(), token_rows.size() * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
+        check(cudaMemcpyAsync(d_map, part.route_map.data(), part.route_map.size() * sizeof(int32_t), cudaMemcpyHostToDevice, compute));
+        check(cudaMemcpyAsync(d_weight, part.route_weights.data(), part.route_weights.size() * sizeof(float), cudaMemcpyHostToDevice, compute));
 
         size_t offset = 0;
         for (size_t i = 0; i < boundaries.size() && !cancel.load(); ++i) {
@@ -224,7 +316,7 @@ struct Device {
             check(cudaEventRecord(slot.copied, copy));
             check(cudaStreamWaitEvent(compute, slot.copied, 0));
             const int active = bounds[(size_t)count];
-            mmq::gather_q8(d_q_token, req.tokens, d_token + offset, d_q_input, active, width, compute);
+            mmq::gather_q8(at<void>(kQToken), req.tokens, d_token + offset, d_q_input, active, width, compute);
             mmq::Product product;
             product.type = layout.gu_type;
             product.w_rows = 2 * hidden;
@@ -253,9 +345,10 @@ struct Device {
             offset += (size_t)active;
         }
         if (cancel.load()) return;
-        expert_prefill_partial(d_rows, d_map, d_weight, req.tokens, req.picks, req.width, d_sum, compute);
+        expert_prefill_partial(d_rows, d_map, d_weight, part.range.tokens, req.picks, req.width, d_sum, compute);
         check(cudaGetLastError());
-        check(cudaMemcpyAsync(host, d_sum, activation_bytes, cudaMemcpyDeviceToHost, compute));
+        check(cudaMemcpyAsync(host + size_t(part.range.first) * width, d_sum, size_t(part.range.tokens) * width * sizeof(float),
+                              cudaMemcpyDeviceToHost, compute));
         check(cudaStreamSynchronize(compute));
     }
 };

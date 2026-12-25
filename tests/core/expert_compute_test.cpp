@@ -1,4 +1,5 @@
 #include "basalt/core/expert_compute.hpp"
+#include "basalt/core/expert_prefill_parts.hpp"
 #include "basalt/core/expert_wire.hpp"
 #include <algorithm>
 #include <bit>
@@ -175,5 +176,21 @@ int main() {
     std::vector<uint8_t> reused(encoded.size() + 9, 0xff);
     encode_expert_result(result, reused);
     check(reused == encode_expert_result(result), "a result encoded into used storage leaves nothing of the last one");
+    for (const uint32_t tokens : {1u, 7u, 1000u, 4096u})
+        for (uint32_t parts = 1; parts <= tokens; parts = parts < tokens ? std::min(parts * 2, tokens) : tokens + 1) {
+            uint32_t next = 0;
+            bool whole = true;
+            for (uint32_t i = 0; i < parts; ++i) {
+                const PrefillPart p = prefill_part(tokens, parts, i);
+                whole = whole && p.first == next && p.tokens > 0 && p.tokens <= tokens / parts + 1;
+                next = p.first + p.tokens;
+            }
+            check(whole && next == tokens, "a block's parts cover each token once, near-equal and none empty");
+        }
+    using Bytes = std::array<size_t, 2>;
+    check(prefill_room(Bytes{10, 20}, Bytes{10, 25}, 0, 5) == PrefillRoom::Held, "large enough buffers need no room");
+    check(prefill_room(Bytes{30, 20}, Bytes{10, 25}, 25, 5) == PrefillRoom::Grow, "a grown buffer gives its old memory back");
+    check(prefill_room(Bytes{30, 10}, Bytes{10, 25}, 24, 5) == PrefillRoom::Rebuild, "memory held past the need counts once given back");
+    check(prefill_room(Bytes{30, 25}, Bytes{10, 25}, 24, 5) == PrefillRoom::Short, "no room but by smaller parts");
     std::printf("expert compute codec: %d failures\n",errors);return errors?1:0;
 }
